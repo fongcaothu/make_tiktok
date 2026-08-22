@@ -1,0 +1,43 @@
+{
+  "manifest_version": 3,
+  "name": "Google Source cho make_tiktok",
+  "version": "1.2.0",
+  "description": "Mo tab Google roi boc ket qua anh + video ve cho web UI make_tiktok (http://127.0.0.1:8799).",
+  "permissions": [],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://webui.lulami.vn/*",
+    "https://*.google.com/*",
+    "https://*.google.com.vn/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.google.com/search*",
+        "https://*.google.com.vn/search*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "http://127.0.0.1/*",
+        "http://localhost/*",
+        "https://webui.lulami.vn/*"
+      ],
+      "js": [
+        "webui.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "Google Source cho make_tiktok"
+  }
+}

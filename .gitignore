@@ -1,0 +1,31 @@
+# OS junk
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc
+
+# Secrets and local runtime state
+.env.telegram
+.telegram-*.log
+.telegram-*.err
+.telegram-offset.json
+.claude/settings.local.json
+
+# Generated/output — not source
+outputs/
+renders/
+
+# Backups and scratch test folders
+automakevideo_backup_*/
+.autosource-*/
+
+# Downloaded TTS engine + model + venv (huge, self-contained, reinstalled not committed)
+.vieneu-v3-turbo/
+
+# Personal media stashes — not project source, too large for plain git
+Nhacnen/
+Kho Meme Hài Hước/
+meme sound/
+outtro-/
+*.mp3

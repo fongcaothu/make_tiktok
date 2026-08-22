@@ -1,0 +1,42 @@
+{
+  "_doc": "Ban sao bo template Dieu Cay tv, chep tu Studio_Mini_Setup/config.json de du an nay tu chay duoc, khong con phu thuoc Studio.",
+  "label": "Dieu Cay tv",
+  "canvas": {
+    "w": 1080,
+    "h": 1920
+  },
+  "variants": [
+    {
+      "id": "news",
+      "label": "News",
+      "background": "dieucay-tin-tuc.png"
+    },
+    {
+      "id": "khong_so_cho",
+      "label": "Video Viral",
+      "background": "dieucay-video-viral.png"
+    },
+    {
+      "id": "tin_viral_he",
+      "label": "Tin Viral He",
+      "background": "dieucay-tin-viral-he.png"
+    }
+  ],
+  "hook": {
+    "background": "dieucay-tin-tuc.png",
+    "title": {
+      "font": "Quicksand",
+      "weight": "Medium",
+      "size": 51,
+      "min_size": 40,
+      "line_height": 60,
+      "color": "#000000",
+      "x": 93,
+      "y": 1359,
+      "w": 884,
+      "h": 296,
+      "uppercase": false,
+      "align": "left"
+    }
+  }
+}

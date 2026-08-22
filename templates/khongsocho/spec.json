@@ -1,0 +1,53 @@
+{
+  "_doc": "Thong so lay tu file thiet ke Figma cua khongsocho, phan X/Y con thieu thi do tren anh demo 1080x1920. Toa do = goc tren-trai cua khoi chu, dung he toa do cua Figma.",
+  "label": "khongsocho | news",
+  "canvas": {
+    "w": 1080,
+    "h": 1920
+  },
+  "hook": {
+    "_do": "Ban thiet ke Figma 'Khong so cho' > trang template-tiktok > frame 422:1596 (ban sach) / 422:1564 (ban demo co chu). hook-bg.png xuat thang tu frame do; ban cu sinh bang files/make_bg.py giu lai o hook-bg-v1.png.",
+    "background": "hook-bg.png",
+    "date": {
+      "font": "RedditSans",
+      "weight": "ExtraBold",
+      "size": 32,
+      "color": "#FFFFFF",
+      "format": "%d-%m-%Y",
+      "x": 771,
+      "w": 174,
+      "align": "right",
+      "_do": "Figma 422:1584: o chu 771,1215 174x56, line-height 56. Baseline = 1215 + (56-(asc+desc))/2 + asc = 1254.5; do lai tren ban render Figma ra 1254. Neo PHAI o 771+174=945 cho thang mep phai khoi tieu de (140+800=940) — o Figma la o tu gian, neo trai thi ngay khac do rong khac se lech mep.",
+      "baseline": 1254
+    },
+    "title": {
+      "font": "Montserrat",
+      "weight": "ExtraBold",
+      "size": 46,
+      "line_height": 56,
+      "min_size": 34,
+      "color": "#FFFFFF",
+      "x": 140,
+      "y": 1329,
+      "w": 800,
+      "h": 224,
+      "uppercase": true,
+      "align": "left",
+      "_do": "Figma 422:1627: o chu 140,1330 800x..., ban goc Montserrat SemiBold 46/56; template dung ExtraBold theo yeu cau, IN HOA. y ghi 1329 chu khong phai 1330: Pillow neo dong dau theo ASCENT (anchor 'la') con Figma can khoi chu giua o line-height, lech (56-(45+12))/2 = -0.5. h=224 = dung 4 dong o line-height 56 (ban cu 208 = 4 dong o 52); giu 4 dong vi IN HOA lam moi tieu de dai them ~1 dong, de nguyen 208 la chi con 3 dong va tieu de thuong bi thu nho. min_size cho tieu de dai tu thu nho lai thay vi tran xuong hinh con cho."
+    }
+  },
+  "nguon": {
+    "background": "nguon-bg.png",
+    "credit": {
+      "font": "Inter",
+      "weight": "ExtraBold",
+      "size": 38.95,
+      "color": "#FFFFFF",
+      "prefix": "Theo: ",
+      "x": 78,
+      "prefix_weight": "Regular",
+      "_do": "do bang pixel tren nguon-bg.png: logo x 842-900, chu 'news' x 908-1008, baseline 216. Chu 'Theo:' dat cung baseline, le trai 78.",
+      "baseline": 216
+    }
+  }
+}

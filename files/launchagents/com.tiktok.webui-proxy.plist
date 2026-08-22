@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.tiktok.webui-proxy</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/opt/homebrew/bin/python3</string>
+        <string>/Users/mac/Desktop/automakevideo/files/cloudflare_auth_proxy.py</string>
+        <string>--port</string>
+        <string>8800</string>
+        <string>--upstream-port</string>
+        <string>8799</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/mac/Desktop/automakevideo</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>WEBUI_AUTH_PASSWORD</key>
+        <string>__WEBUI_AUTH_PASSWORD__</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>5</integer>
+
+    <key>StandardOutPath</key>
+    <string>/Users/mac/Library/Logs/tiktok-webui-proxy.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/mac/Library/Logs/tiktok-webui-proxy.log</string>
+</dict>
+</plist>
