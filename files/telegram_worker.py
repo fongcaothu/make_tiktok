@@ -57,13 +57,41 @@ def is_facebook(url):
     return host == "facebook.com" or host.endswith(".facebook.com") or host == "fb.watch"
 
 
-def clean_script(text):
+def normalize_text(text):
     text = re.sub(r"\s+", " ", str(text or "")).strip()
     # Caption ngan van dung duoc cho clip ngan; bo cac ky tu keu goi ro rang.
     text = re.sub(r"(?:#\w+\s*)+$", "", text).strip()
-    if len(text) > 900:
-        text = text[:900].rsplit(" ", 1)[0].rstrip(" ,;:") + "."
     return text
+
+
+def clean_script(text, cap=900):
+    """Cat tho o `cap` ky tu. Chi con la LUOI AN TOAN khi rewrite_script()
+    khong chay duoc (thieu khoa OpenAI, het han muc) — moi bai that bam qua
+    /api/article-rewrite deu doc het y, khong bi cat cut giua cau nua. Cac
+    cho goi ham nay cho tieu de/cau truy van van dung 900 vi chung von da
+    ngan hon nhieu, cap khong bao gio cham toi."""
+    text = normalize_text(text)
+    if len(text) > cap:
+        text = text[:cap].rsplit(" ", 1)[0].rstrip(" ,;:") + "."
+    return text
+
+
+def rewrite_script(text, title, site):
+    """AI tom gon THAN BAI DAY DU thanh loi doc tu nhien 60-90s, dung dung
+    /api/article-rewrite ma nut "AI viet lai" cua ban dung dang goi (xem
+    REWRITE_SYS trong webui.py) — giu su kien/con so, bo dien giai thua,
+    KHONG cat cut giua cau nhu clean_script(). Loi (thieu khoa, het han
+    muc API) thi tra None de main() lui ve duong cu, khong lam hong ca job
+    chi vi buoc lam dep nay."""
+    try:
+        out = request("/api/article-rewrite",
+                      {"text": text, "title": title, "site": site,
+                       "kind": "script"}, timeout=90)
+    except Exception as exc:
+        print("ai-rewrite warning:", exc, file=sys.stderr)
+        return None
+    rewritten = normalize_text(out.get("text") or "")
+    return rewritten or None
 
 
 def slug(text):
@@ -191,9 +219,15 @@ def main(url):
         article = request("/api/article-fetch", {"url": url})
     title = clean_script(article.get("title") or article.get("caption") or
                          article.get("text") or "Video từ Telegram")
-    script = clean_script(article.get("caption") or article.get("text") or title)
-    if not script:
+    nguon = article.get("site") or article.get("page_name") or "Nguồn trực tuyến"
+    raw_script = normalize_text(article.get("caption") or article.get("text") or title)
+    if not raw_script:
         raise RuntimeError("Link không có nội dung chữ để tạo lời đọc")
+    # Than bai day du di qua AI viet lai truoc de goi gon thanh loi doc tu
+    # nhien 60-90s. AI khong chay duoc (thieu khoa, het han muc OpenAI) thi
+    # KHONG cat — doc toan bo noi dung goc da lam sach, video se dai theo
+    # dung do dai bai thay vi mat thong tin.
+    script = rewrite_script(raw_script, title, nguon) or raw_script
     images, videos, image_alts = media_choices(article)
     if not images and not videos:
         raise RuntimeError("Link không có ảnh hoặc video tải được")
@@ -206,8 +240,7 @@ def main(url):
     started = request("/api/article-import", {
         "project": slug(title), "url": url, "images": images, "videos": videos,
         "want": {"title": title, "caption": title, "date": article.get("date") or "",
-                 "hook": title, "nguon": article.get("site") or
-                 article.get("page_name") or "Nguồn trực tuyến",
+                 "hook": title, "nguon": nguon,
                  "script": script, "tts": True, "profile": "vieneu:Nam Thanh",
                  "speed": 1.2, "voice_db": 0, "fb": fb,
                  # API credits co the het; matcher segment khong duoc lam hong
@@ -262,7 +295,17 @@ def main(url):
           ensure_ascii=False), file=sys.stderr)
     if not scenes:
         raise RuntimeError("Không tạo được cảnh từ media đã tải")
-    image_pool = [x["name"] for x in original_media if x.get("kind") == "image"]
+    # Pool phai la TOAN BO anh dang co trong kho, khong chi 2 anh goc cua bai
+    # (xem docstring backfill_unresolved()) — truoc day dung `original_media`
+    # o day, nen khi matcher fail_safe hang loat thi may chuc anh auto-articles
+    # vua tai ve nam chet trong folder, video ra chi lap di lap lai dung 2 anh
+    # goc. base_scenes duoc auto_plan() dung tu collect(folder), tuc TOAN BO
+    # file dang co trong project sau khi da tai them (ke ca cua auto-articles
+    # o tren), nen loc video ra khoi do (`vids` chi co khoa cho video) la ra
+    # dung danh sach anh day du de quay vong.
+    vids = plan.get("vids") or {}
+    image_pool = sorted({s.get("src") for s in base_scenes
+                         if s.get("src") and s["src"] not in vids})
     scenes = backfill_unresolved(scenes, image_pool)
     unresolved = sum(1 for x in scenes if x.get("need") or not x.get("src"))
     if unresolved:
