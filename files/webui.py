@@ -6020,9 +6020,39 @@ def safe_stem(name):
     return t if "_tiktok" in t.lower() else f"{t}_tiktok"
 
 
+def kill_by_tmpdir(tmpdir):
+    """Giet TRUC TIEP moi tien trinh nhac toi `tmpdir` trong cmdline.
+
+    Lop du phong cho os.killpg() o /api/cancel — da do: killpg(proc.pid, ...)
+    thuc su giet dung ca group (make_tiktok.py + cac ffmpeg con no mo qua
+    ThreadPoolExecutor luc dung canh song song) khi goi dung. Ham nay la mot
+    duong DOC LAP, khong dua vao process group/session nao ca: moi lenh dung
+    canh deu ghi output ra `<tmp>/NNN.mp4` cua chinh job, nen tim theo duong
+    dan tam DUY NHAT do trong cmdline roi kill(pid) tung cai — van dung ngay
+    ca khi vi ly do nao do sau nay killpg khong con voi toi duoc het group
+    (vi du server restart giua chung lam mot process roi khoi group cu).
+    """
+    if not tmpdir:
+        return
+    try:
+        found = subprocess.run(["pgrep", "-f", tmpdir], stdout=subprocess.PIPE,
+                               text=True, timeout=5)
+    except Exception:
+        return
+    for tok in found.stdout.split():
+        try:
+            os.kill(int(tok), signal.SIGKILL)
+        except (ValueError, ProcessLookupError, PermissionError):
+            pass
+
+
 def run_one(job, folder, opts, index, count):
     """Render mot folder. Tra ve duong dan file ket qua hoac None."""
     tmp = Path(tempfile.mkdtemp(prefix="ttui_"))
+    # /api/cancel doc khoa nay de tim tiep tien trinh ffmpeg CON cua make_tiktok
+    # theo duong dan tam nay trong cmdline — xem ghi chu o do ve vi sao killpg
+    # mot minh khong du tin.
+    job["tmp_dir"] = str(tmp)
     scenes_total, scenes_done, encoding = 0, 0, False
     base = index / count
 
@@ -8060,16 +8090,22 @@ class Handler(BaseHTTPRequestHandler):
                             if job.get("kind") == "render":
                                 pgid = proc.pid
                                 os.killpg(pgid, signal.SIGTERM)
+                                # killpg mot minh khong du tin — xem docstring
+                                # kill_by_tmpdir(). Giet ngay ca tien trinh
+                                # nhac toi tmp dir cua chinh job nay.
+                                kill_by_tmpdir(job.get("tmp_dir"))
                                 # ffmpeg co the bat SIGTERM de dong moov va tiep
                                 # tuc an CPU rat lau, trong khi Python cha da
                                 # thoat va no thanh process mo coi. Cho 2 giay
-                                # de don file, sau do giet ca group neu con song.
-                                def force_stop_group():
+                                # de don file, sau do giet ca group neu con song
+                                # (va lai bo sung bang kill_by_tmpdir()).
+                                def force_stop_group(tmpdir=job.get("tmp_dir")):
                                     time.sleep(2)
                                     try:
                                         os.killpg(pgid, signal.SIGKILL)
                                     except ProcessLookupError:
                                         pass
+                                    kill_by_tmpdir(tmpdir)
                                 threading.Thread(target=force_stop_group,
                                                  daemon=True).start()
                             else:

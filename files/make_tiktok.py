@@ -69,8 +69,27 @@ _PROBE_LOCK = threading.Lock()
 _PROBE_MAX = 512
 
 
-def run(cmd):
-    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+# File nguon hong (header doc duoc nhung du lieu khung trong/loi) co the lam
+# mot bo loc nhu zoompan lap vo tan — da do duoc that: mot canh ~4s treo
+# ffmpeg hon 15 phut, an 100% CPU, khong bao gio tu thoat, va khong co gi
+# canh bao ca ThreadPoolExecutor ben chan_scenes(). 180s gap 30-60 lan thoi
+# gian mot canh binh thuong can (1-5s), va van gap hon buoc nang nhat tung
+# do duoc (~103s, 22 lop phu kin khung) — khong dung false-positive tren viec
+# dang lam that, chi chan dung cai treo vo han.
+RUN_TIMEOUT = 180
+
+
+def run(cmd, timeout=RUN_TIMEOUT):
+    try:
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # subprocess.run() da tu SIGKILL va cho tien trinh con thoat truoc khi
+        # nem loi nay, nen khong con tien trinh mo coi nao o day.
+        raise RuntimeError(
+            f"ffmpeg khong phan hoi sau {timeout}s — rat co the file nguon bi "
+            f"hong (doc duoc header nhung du lieu khung trong/loi). Lenh: "
+            + " ".join(cmd[:4]) + " ...")
     if p.returncode != 0:
         raise RuntimeError(p.stderr.decode("utf-8", "ignore")[-1200:])
     return p.stdout.decode("utf-8", "ignore")
@@ -1367,6 +1386,22 @@ def run_progress(cmd, total):
     cmd = [cmd[0], "-progress", "pipe:1", "-nostats"] + list(cmd[1:])
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          text=True, bufsize=1)
+    # Cung mot rui ro nhu RUN_TIMEOUT (xem run()) neu mot lop phu — hook, vach
+    # nguon, mot tam b-roll, mot the chu — doc duoc header nhung du lieu khung
+    # hong lot toi buoc nay. Deadline theo DO DAI VIDEO THAT (khong phai mot
+    # hang so cung): buoc nay co the that su can lau hon voi video dai/nhieu
+    # lop phu (do duoc toi 103s cho 22 lop kin khung), nen 4x thoi luong video,
+    # san 300s, la muc khong dung false-positive tren mot lan encode that.
+    deadline = max(300.0, float(total) * 4)
+    finished = threading.Event()
+    killed = {"v": False}
+
+    def _watchdog():
+        if not finished.wait(deadline):
+            killed["v"] = True
+            p.kill()
+    wd = threading.Thread(target=_watchdog, daemon=True)
+    wd.start()
     err = []
     t = threading.Thread(target=lambda: err.append(p.stderr.read()),
                          daemon=True)
@@ -1384,8 +1419,15 @@ def run_progress(cmd, total):
             last = pct
             print(f"    [encode {pct}%]", flush=True)
     p.wait()
+    finished.set()
+    wd.join(timeout=2)
     t.join(timeout=5)
     if p.returncode != 0:
+        if killed["v"]:
+            raise RuntimeError(
+                f"ffmpeg khong tien trien qua {deadline:.0f}s luc encode cuoi "
+                f"— rat co the mot lop phu (hook/vach nguon/b-roll/the chu) "
+                f"doc duoc header nhung du lieu khung hong.")
         raw = "".join(err)
         # Phan chan thuong la thong ke libx264, trong khi dong gay loi nam
         # truoc do vai KB. Giu cac dong chan doan de WebUI bao dung nguyen nhan
