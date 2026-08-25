@@ -3655,7 +3655,6 @@ function redrawSelection() {
   mark('#t-br [data-k]', 'broll', BR, 'k');
   mark('#t-txt [data-k]', 'text', TX, 'k');
   mark('#t-remotion [data-k]', 'remotion', remotionArr(), 'k');
-  mark('#t-remotion [data-k]', 'remotion', remotionArr(), 'k');
   mark('#t-voice [data-k]', 'voice', VO, 'k');
   mark('#t-music [data-k]', 'music', MU, 'k');
   mark('#t-hook [data-k]', 'hook', [HK], 'k');
@@ -3974,7 +3973,6 @@ function delSel() {
     const a = arrOf(k); if (!a) continue;
     const i = a.indexOf(c); if (i < 0) continue;
     a.splice(i, 1);
-    if (k === 'remotion') remotionFitDuration();
     if (k === 'remotion') remotionFitDuration();
     if (laneKind(a)) laneCompact(a);
     bo++;

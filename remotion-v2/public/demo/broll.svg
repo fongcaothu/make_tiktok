@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="760" height="520" viewBox="0 0 760 520">
-  <rect x="8" y="8" width="744" height="504" rx="42" fill="#101725" stroke="#ffdc64" stroke-width="8"/>
-  <path d="M75 390L180 250L285 320L400 150L535 250L675 100" fill="none" stroke="#54e4af" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
-  <g fill="#ffdc64">
-    <circle cx="180" cy="250" r="22"/><circle cx="400" cy="150" r="22"/><circle cx="675" cy="100" r="22"/>
-  </g>
-  <text x="70" y="465" fill="#fff" font-family="Arial" font-size="42" font-weight="700">REAL-TIME ANALYTICS</text>
-</svg>
