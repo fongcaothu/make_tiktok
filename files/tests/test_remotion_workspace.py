@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -121,6 +122,20 @@ class RemotionWorkspaceTests(unittest.TestCase):
             [item], command, filters, "[base]", 1, 1)
 
         self.assertEqual(command[:2], ["-c:v", "libvpx"])
+
+    # Danh sach preset song o HAI noi: union MotionName ben types.ts (ban khai
+    # goc, engine chay theo no) va REMOTION_MOTIONS ben webui.py (kiem manifest
+    # + do vao o chon tren ban dung). Them mot preset ma quen mot ben thi hoac
+    # server tu choi mot preset engine chay duoc, hoac o chon bay ra mot preset
+    # engine khong hieu — ca hai deu im lang. Doc thang file TS de bat cho do.
+    def test_motion_presets_match_the_engine(self):
+        ts = (FILES.parent / "remotion-v2" / "src" / "types.ts").read_text("utf-8")
+        block = re.search(r"export type MotionName\s*=(.*?);", ts, re.S)
+        self.assertIsNotNone(block, "khong doc duoc union MotionName")
+        names = re.findall(r"'([^']+)'", block.group(1))
+
+        self.assertEqual(names, list(WEBUI.REMOTION_MOTIONS))
+        self.assertEqual(sorted(WEBUI.REMOTION_MOTION_LBL), sorted(names))
 
 
 if __name__ == "__main__":

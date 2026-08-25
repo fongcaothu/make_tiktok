@@ -1,10 +1,21 @@
+// Danh sach nay la ban khai GOC cua cac preset chuyen dong. Server giu mot ban
+// sao trong REMOTION_MOTIONS (files/webui.py) de kiem tra manifest gui len, va
+// test_remotion_workspace.py doc thang file nay de bat hai ben troi khoi nhau.
 export type MotionName =
   | 'none'
   | 'fade'
   | 'slide-up'
+  | 'slide-down'
   | 'slide-left'
+  | 'slide-right'
   | 'zoom-in'
-  | 'zoom-out';
+  | 'zoom-out'
+  | 'pop'
+  | 'bounce-up'
+  | 'rotate-in'
+  | 'flip-x'
+  | 'flip-y'
+  | 'blur-in';
 
 export type LayerStyle = {
   x?: number;

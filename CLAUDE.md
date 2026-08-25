@@ -107,7 +107,7 @@ curl -s http://127.0.0.1:8799/api/init | python3 -m json.tool | head -40
 
 ## Tính năng
 
-### Bàn dựng — timeline 7 layer
+### Bàn dựng — timeline 8 layer
 
 Xếp từ trên xuống đúng thứ tự chồng lớp của hình:
 
@@ -115,6 +115,7 @@ Xếp từ trên xuống đúng thứ tự chồng lớp của hình:
 |---|---|---|
 | **Hook** | thẻ tiêu đề (vài giây đầu) + vạch nguồn (suốt video) — hai component chung một track | kéo dài, đổi chỗ, sửa chữ, đổi mẫu |
 | **Chữ** | các thẻ chữ phủ lên hình | thêm/cắt/kéo/nhân đôi, sửa nội dung, kiểu chữ, hiệu ứng vào–ra |
+| **Remotion** | một composite trong suốt do Remotion dựng — xem chương riêng | khởi tạo, thêm clip con, kéo hai đầu |
 | **B-roll** | ảnh chèn đè lên cảnh | như layer Chữ, thêm vị trí và cỡ trên khung |
 | **Cảnh chính** | các cảnh ảnh/video nối tiếp nhau | kéo đổi vị trí, cắt, đổi độ dài, chọn chuyển động, căn khung |
 | **Nền** | ảnh nền thay viền blur | đổi ảnh, xóa (về blur) |
@@ -1101,6 +1102,94 @@ khoảng thời gian, có hiệu ứng VÀO và RA. Khác nhau đúng một ch�
 
 Cả hai thư mục đều bắt đầu bằng `_` nên `collect()` không quét tới — ảnh b-roll
 không bị nhầm thành một cảnh của track Cảnh chính.
+
+### Layer Remotion — composite trong suốt, engine nằm ở `remotion-v2/`
+
+Track thứ tám, nằm giữa **Chữ** và **B-roll**. Nó không phải một lớp phủ như hai
+layer kia mà là **cả một composition Remotion** (React) được render riêng thành
+một WebM VP8 có alpha, rồi ghép vào đường ffmpeg cũ như một clip b-roll mang cờ
+`alpha`.
+
+| | |
+|---|---|
+| state | khoá `remotion` trong `_plan.json`; `normalize_remotion()` giữ **toàn bộ** thuộc tính của từng clip, không lọc khoá |
+| engine | `remotion-v2/` — Remotion 4.0.516 + React 19, chạy bằng Node 22 |
+| cầu nối | `files/remotion_bridge.py` → `remotion-v2/scripts/render-manifest.mjs` |
+| composition | chỉ đăng ký đúng một cái: `ManifestVideo` (`src/Root.tsx` → `ManifestComposition.tsx`) |
+
+**Node chỉ được đánh thức ở đúng một chỗ: `POST /api/remotion-init`.** Import
+`remotion_bridge` là lazy ngay trong route đó và trong nhánh render có manifest;
+`/api/init`, mở project và render ffmpeg thường không bao giờ chạm tới. Project
+chưa khởi tạo layer thì đường đi giống hệt trước khi có tính năng này.
+
+Ba chỗ phải để ý:
+
+- **`-c:v libvpx` là bắt buộc.** WebM VP8 có alpha mang tag `alpha_mode=1`, nhưng
+  decoder VP8 mặc định của ffmpeg chỉ nhả `yuv420p` và **mất sạch alpha**.
+  `make_tiktok.py` thấy `alpha: True` thì ép decoder này.
+- **Vị trí clip nằm ở `layer.style.x` / `style.y`, đơn vị PIXEL** của khung
+  composition. Đặt `x`/`y` ở cấp ngoài cùng của layer thì `ManifestComposition`
+  bỏ qua và clip dính góc trên-trái.
+- **Thang tiến độ**: Remotion chiếm 0..82% (5% dựng frame, 77% encode VP8 alpha),
+  cảnh chính nối tiếp 82..90%, encode cuối 90..99%. Encode alpha là bước dài nhất
+  — dồn nó vào một dải 4% thì thanh tiến độ đứng im ở 7% suốt hàng chục phút
+  trong khi log vẫn chạy, đúng lỗi đã bị người dùng gọi tên.
+
+#### Thư viện animation và 14 preset chuyển động
+
+Ngoài `remotion` + `@remotion/cli`, workspace cài sẵn bộ thư viện animation:
+`@remotion/animation-utils` (dựng chuỗi transform), `@remotion/transitions`,
+`@remotion/motion-blur`, `@remotion/paths`, `@remotion/shapes`, `@remotion/noise`,
+`@remotion/layout-utils`, `@remotion/lottie`. Hôm nay chỉ `animation-utils` nằm
+trên đường chạy (`motion.ts`); phần còn lại để dựng composition mới mà không phải
+cài thêm giữa chừng.
+
+`motionStyle()` trong `remotion-v2/src/motion.ts` cho **14 preset**: `none` ·
+`fade` · bốn hướng `slide-*` · `zoom-in/out` · rồi bốn preset dùng **`spring()`**
+(`pop`, `bounce-up`, `rotate-in`, `flip-x`, `flip-y`) và `blur-in` (CSS `filter`).
+Ô "Motion frames" quyết định độ dài cho **cả** nhánh spring — `spring()` được gọi
+với `durationInFrames: span`, không thì ô đó vô nghĩa với một nửa số preset.
+
+**Danh sách preset được khai ở BA nơi, và có hai lưới chắn giữ chúng khớp nhau:**
+
+| nơi | vai trò |
+|---|---|
+| `remotion-v2/src/types.ts` (union `MotionName`) | bản khai **gốc** — engine chạy theo nó |
+| `REMOTION_MOTIONS` trong `files/webui.py` | kiểm manifest gửi lên + đổ vào ô chọn (qua `/api/init`) |
+| `remMotionAt()` trong `files/static/app.js` | vẽ **khung xem thử** |
+
+- `test_remotion_workspace.py` đọc thẳng `types.ts` và so với `REMOTION_MOTIONS`
+  (và với bảng nhãn `REMOTION_MOTION_LBL`). Lệch một preset là báo ngay.
+- `remotion-v2/src/preview-parity.test.ts` **bóc `remMotionAt` ra khỏi `app.js`**
+  bằng `new Function` rồi so với `motionStyle()` trên **mọi preset × 4 độ dài ×
+  từng frame**. Đây là bài học của `OV_FX`: "xem thử một đằng, render một nẻo"
+  không bao giờ phát ra lỗi, chỉ là một ngày nào đó người dùng nói nó không giống.
+
+Ô chọn trên bàn dựng **không chép tay danh sách nữa** — `/api/init` đẩy thẳng
+`REMOTION_MOTIONS` + nhãn tiếng Việt sang JS. Preset đang dùng mà không còn trong
+danh sách vẫn được hiện ra, không thì mở một plan cũ là ô chọn lặng lẽ đổi chuyển
+động của clip.
+
+**Bảng spring trong `app.js` lấy từ chính `spring()` của Remotion, không tính
+tay** — 193 mẫu theo `u = frame/span` cho mỗi giá trị `damping` đang dùng
+(9 · 11 · 12 · 14), sinh ở fps 30. Ba chỗ phải để ý:
+
+- `spring({durationInFrames: span})` đúng bằng đường cong tự nhiên bị kéo vào
+  `span`: `natural(frame × measureSpring/span)`. Nhờ vậy một bảng theo `u` phủ
+  được **mọi** độ dài, không phải một bảng cho mỗi `span`.
+- **`spring()` của Remotion có các đoạn PHẲNG rộng ~0,08 frame** (nó nhớ kết quả
+  theo một khoá làm tròn), nên tăng số mẫu lên cũng không khớp tuyệt đối được.
+  Đo trên toàn bộ preset: lệch nhiều nhất **1,27px** (trên biên độ 140px của
+  `bounce-up`), **0,21°** (trên 90° của `flip-*`), **0,001** hệ số scale, và
+  **0** ở opacity. Trên khung xem thử rộng ~310px thì 1,27px thành 0,4px.
+- Mọi độ dài **tính bằng pixel** trong transform đều phải quy về pixel của khung
+  xem thử, **kể cả `perspective`**: để nguyên `1200px` trên một thẻ rộng ~310px
+  thì cú lật trong preview phẳng hơn hẳn bản render. Nhân cả kích thước lẫn
+  `perspective` cho cùng một hệ số thì phép chiếu là một phép đồng dạng — khớp
+  chính xác, không phải xấp xỉ.
+
+`makeTransform()` in `scale` ra **hai đối số** (`scale(1.2, 1.2)`); bản preview in
+y hệt để bài kiểm parity so thẳng chuỗi, không phải chuẩn hoá trước.
 
 ### Tách nền b-roll — nút trong nhóm Cơ bản
 
@@ -4973,6 +5062,8 @@ ngay), cắt từng nhóm một, mỗi nhóm mở lại bàn dựng kiểm một
 | `files/vieneu_tts.py` | runner giọng đọc — chạy bằng interpreter của venv VieNeu, không phải Python của server |
 | `files/tpl_render.py` | vẽ ảnh hook và ảnh nguồn bằng Pillow |
 | `files/text_render.py` | vẽ thẻ chữ của layer Chữ bằng Pillow |
+| `files/remotion_bridge.py` | cầu nối sang engine Remotion — chỉ được import khi project khởi tạo layer |
+| `remotion-v2/` | engine Remotion (React 19 + bộ thư viện animation), `npm install` một lần cho mỗi máy |
 | `files/cutout.swift` | tách nền ảnh b-roll bằng Vision của macOS — tự biên dịch vào cache lần đầu dùng |
 | `files/make_bg.py` | dựng file nền template (chỉ chạy tay khi cần) |
 | `files/article.py` | đọc bài báo từ link: chữ + ảnh, chạy độc lập được |

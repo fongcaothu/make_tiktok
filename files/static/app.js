@@ -1759,7 +1759,11 @@ function drawOvTrack(kind) {
 // no van la mot clip co from + durationInFrames. Node chi duoc danh thuc trong
 // initRemotion(); mo app hay mo project thuong khong goi route do.
 const REM_TYPE_LABEL = {image: 'Ảnh', video: 'Video', audio: 'Audio', text: 'Chữ'};
-const REM_MOTIONS = ['none', 'fade', 'slide-up', 'slide-left', 'zoom-in', 'zoom-out'];
+// Danh sach preset KHONG chep tay o day: /api/init day thang REMOTION_MOTIONS
+// cua server sang (server lai la ban sao cua union MotionName ben types.ts).
+// Gia tri duoi chi la luoi chan cho lan ve dau tien, truoc khi /api/init ve.
+let REM_MOTIONS = ['none', 'fade'];
+let REM_MOTION_LBL = {none: 'Không', fade: 'Mờ dần vào'};
 
 function remotionFitDuration(shrink=true) {
   if (!REM) return;
@@ -3318,8 +3322,13 @@ function drawRemotionInspector(box) {
   const c = remotionArr()[SELI];
   if (!c) { SELKIND = 'remotion-root'; drawRemotionRootInspector(box); return; }
   const st = c.style && typeof c.style === 'object' ? c.style : (c.style = {});
-  const motionOpts = REM_MOTIONS.map(x =>
-    `<option value="${x}" ${x === (c.motion || 'none') ? 'selected' : ''}>${x}</option>`).join('');
+  // Preset dang dung ma khong con trong danh sach (plan cu, hoac server ha bot)
+  // van phai hien ra, khong thi o chon lang le doi chuyen dong cua clip.
+  const mnames = REM_MOTIONS.includes(c.motion || 'none')
+    ? REM_MOTIONS : [...REM_MOTIONS, c.motion];
+  const motionOpts = mnames.map(x =>
+    `<option value="${esc(x)}" ${x === (c.motion || 'none') ? 'selected' : ''}>${
+      esc(REM_MOTION_LBL[x] || x)}</option>`).join('');
   const styleFields = [
     ['remX','X', 'x'], ['remY','Y', 'y'], ['remSW','Rộng', 'width'],
     ['remSH','Cao', 'height'], ['remOp','Opacity', 'opacity'],
@@ -8273,22 +8282,75 @@ function remClipFrame(c, t) {
   return f >= 0 && f < Math.max(1, Math.round(+c.durationInFrames || 1)) ? f : null;
 }
 
+// Bang duong cong spring cua Remotion, LAY TU CHINH `spring()` cua no chu
+// khong tinh tay: 193 mau tren u = frame/span, u chay 0 -> 1.5 (u >= 1.5 thi
+// spring da dung han o 1). Chi so la `damping`, dung dung bon gia tri ma
+// motion.ts dang dung. Sinh o fps 30; measureSpring() lam tron do dai tu nhien
+// ve so frame nen o fps khac duong cong lech vai phan nghin — khung xem thu
+// chi de nhin, ban render moi la chuan.
+const REM_SPRING = {
+  9: [0,0.00427,0.01658,0.03618,0.06231,0.09422,0.13118,0.16503,0.21738,0.26526,0.31544,0.36734,0.42036,0.47397,0.52434,0.58102,0.63357,0.68495,0.73483,0.78291,0.82893,0.87266,0.91393,0.95258,0.98851,1.02163,1.05188,1.07925,1.10373,1.12537,1.14419,1.16028,1.17372,1.1846,1.19305,1.19919,1.20316,1.20509,1.20514,1.20387,1.2002,1.19552,1.18957,1.18251,1.17448,1.16563,1.15671,1.14603,1.13554,1.12476,1.1138,1.10277,1.09177,1.08088,1.07019,1.05978,1.04971,1.04003,1.0308,1.02205,1.01383,1.00616,0.99905,0.99253,0.9866,0.98126,0.97651,0.97235,0.96875,0.96571,0.9632,0.96152,0.9597,0.95866,0.95804,0.95783,0.958,0.9585,0.95925,0.9604,0.96174,0.96328,0.96502,0.9669,0.96892,0.97103,0.97321,0.97545,0.97771,0.97997,0.98222,0.98444,0.98661,0.98872,0.99075,0.99269,0.99454,0.99629,0.99792,0.99944,1.00085,1.00213,1.00329,1.00416,1.00524,1.00604,1.00673,1.0073,1.00776,1.00813,1.00838,1.00856,1.00865,1.00865,1.00858,1.00845,1.00826,1.00801,1.00771,1.00737,1.007,1.0066,1.00618,1.00574,1.00528,1.00482,1.00436,1.00389,1.00343,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+  11: [0,0.00259,0.01007,0.02203,0.03806,0.05777,0.08078,0.1067,0.13519,0.15888,0.1985,0.23268,0.26815,0.30462,0.34183,0.37953,0.4175,0.45551,0.49036,0.53091,0.56795,0.60434,0.63994,0.67464,0.70833,0.74091,0.7723,0.80243,0.83125,0.85872,0.88478,0.90943,0.93264,0.9544,0.97472,0.9936,1.01106,1.02712,1.0418,1.05514,1.06716,1.07563,1.08745,1.0958,1.10301,1.10915,1.11425,1.11838,1.12158,1.12392,1.12535,1.12621,1.12627,1.12568,1.1245,1.12277,1.12054,1.11788,1.11481,1.1114,1.10768,1.1037,1.09949,1.0951,1.09057,1.08592,1.08119,1.07641,1.07161,1.06681,1.06204,1.05732,1.05267,1.04912,1.04366,1.03933,1.03513,1.03108,1.02718,1.02344,1.01987,1.01647,1.0135,1.01021,1.00736,1.00468,1.00219,0.99988,0.99775,0.99579,0.99401,0.99239,0.99094,0.98964,0.9885,0.98751,0.98665,0.98593,0.98534,0.98487,0.98451,0.98425,0.9841,0.98404,0.98407,0.98415,0.98436,0.9846,0.9849,0.98526,0.98567,0.98612,0.9866,0.98712,0.98761,0.98822,0.9888,0.98939,0.98999,0.9906,0.9912,0.99181,0.99241,0.993,0.99358,0.99415,0.99471,0.99525,0.99578,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+  12: [0,0.00258,0.01002,0.02188,0.03772,0.05712,0.0797,0.10508,0.13288,0.15594,0.1944,0.22749,0.26174,0.29687,0.33264,0.36881,0.40516,0.44149,0.47474,0.51338,0.54862,0.58321,0.61701,0.64994,0.68189,0.71278,0.74254,0.77112,0.79847,0.82456,0.84935,0.87283,0.89499,0.91583,0.93535,0.95356,0.97049,0.98615,1.00056,1.01377,1.0258,1.03436,1.04648,1.05521,1.06293,1.06969,1.07552,1.08048,1.08462,1.08797,1.09042,1.09255,1.09386,1.09459,1.09478,1.09446,1.09369,1.09251,1.09096,1.08908,1.08689,1.08445,1.08179,1.07893,1.07591,1.07276,1.0695,1.06616,1.06276,1.05933,1.05588,1.05244,1.04902,1.04639,1.04231,1.03904,1.03584,1.03274,1.02972,1.02681,1.024,1.02131,1.01894,1.01628,1.01395,1.01174,1.00966,1.0077,1.00587,1.00416,1.00258,1.00111,0.99976,0.99852,0.9974,0.99638,0.99547,0.99466,0.99394,0.99331,0.99277,0.99231,0.99193,0.99162,0.99138,0.99124,0.99109,0.99103,0.99102,0.99105,0.99113,0.99125,0.9914,0.99159,0.99178,0.99203,0.99229,0.99256,0.99285,0.99315,0.99346,0.99378,0.9941,0.99442,0.99475,0.99508,0.9954,0.99572,0.99604,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+  14: [0,0.00146,0.00568,0.01246,0.02158,0.03284,0.04605,0.06104,0.07763,0.09565,0.11494,0.13536,0.15031,0.17901,0.20199,0.22557,0.24964,0.27409,0.29382,0.32377,0.34882,0.37389,0.39892,0.42384,0.44594,0.47307,0.49728,0.52116,0.54465,0.56772,0.59008,0.61246,0.63407,0.65515,0.67566,0.69559,0.71493,0.73367,0.75179,0.76929,0.78616,0.80241,0.81803,0.83302,0.84738,0.86113,0.87426,0.88679,0.89872,0.91006,0.92083,0.93102,0.94067,0.94978,0.95836,0.96642,0.97399,0.98108,0.9877,0.99386,0.99959,1.0049,1.0098,1.01431,1.01845,1.02223,1.02567,1.02745,1.03158,1.03408,1.0363,1.03825,1.03995,1.04093,1.04264,1.04366,1.04447,1.0451,1.04555,1.04578,1.04597,1.04597,1.04583,1.04557,1.04519,1.0448,1.04415,1.04349,1.04276,1.04196,1.0411,1.04024,1.03922,1.03821,1.03717,1.0361,1.035,1.03388,1.03275,1.0316,1.03045,1.0293,1.02815,1.027,1.02586,1.02473,1.02361,1.0225,1.02141,1.02034,1.0193,1.01827,1.01726,1.01628,1.01533,1.0144,1.0135,1.01262,1.01178,1.01096,1.01017,1.00941,1.00868,1.00798,1.00731,1.00666,1.00605,1.00546,1.0049,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
+};
+const REM_SPRING_STEP = 128;         // = SPAN luc sinh bang: u = i / 128
+
+function remSpring(damping, u) {
+  const tab = REM_SPRING[damping];
+  if (!tab) return Math.max(0, Math.min(1, u));
+  const i = u * REM_SPRING_STEP;
+  if (i >= tab.length - 1) return 1;
+  if (i <= 0) return tab[0];
+  const k = Math.floor(i);
+  return tab[k] + (tab[k + 1] - tab[k]) * (i - k);
+}
+
+// Ban sao cua motionStyle() trong remotion-v2/src/motion.ts. HAI BEN PHAI KHOP:
+// ben kia quyet dinh video xuat ra, ben nay quyet dinh khung xem thu. Sua mot
+// preset thi sua ca hai, roi chay `npm test` trong remotion-v2 — bai kiem
+// preview-parity boc thang ham nay ra khoi app.js va so tung frame.
 function remMotionAt(c, frame) {
   const dur = Math.max(1, Math.round(+c.durationInFrames || 1));
   const span = Math.max(1, Math.min(Math.round(+c.motionFrames || 15), dur));
   const raw = Math.max(0, Math.min(1, frame / span));
   const p = 1 - Math.pow(1 - raw, 3);       // Easing.out(Easing.cubic)
-  const motion = c.motion || 'none';
-  if (motion === 'fade') return {opacity: p, transform: ''};
-  if (motion === 'slide-up')
-    return {opacity: p, transform: `translateY(${(1 - p) * 80}px)`};
-  if (motion === 'slide-left')
-    return {opacity: p, transform: `translateX(${(1 - p) * 80}px)`};
-  if (motion === 'zoom-in')
-    return {opacity: p, transform: `scale(${.85 + p * .15})`};
-  if (motion === 'zoom-out')
-    return {opacity: p, transform: `scale(${1.15 - p * .15})`};
-  return {opacity: 1, transform: ''};
+  const fade = Math.max(0, Math.min(1, frame / (span * 0.6)));
+  const rest = 1 - p;
+  const u = frame / span;
+  const S = 80, B = 140;                    // = SLIDE / BOUNCE ben motion.ts
+  // makeTransform() cua @remotion/animation-utils in scale ra HAI doi so
+  // (`scale(1.2, 1.2)`). Hai ben in giong het nhau thi bai kiem parity so
+  // duoc thang chuoi, khong phai chuan hoa truoc — bot mot cho de sai.
+  const sc = v => `scale(${v}, ${v})`;
+  switch (c.motion || 'none') {
+    case 'fade':        return {opacity: p, transform: ''};
+    case 'slide-up':    return {opacity: p, transform: `translateY(${rest * S}px)`};
+    case 'slide-down':  return {opacity: p, transform: `translateY(${-rest * S}px)`};
+    case 'slide-left':  return {opacity: p, transform: `translateX(${rest * S}px)`};
+    case 'slide-right': return {opacity: p, transform: `translateX(${-rest * S}px)`};
+    case 'zoom-in':     return {opacity: p, transform: sc(.85 + p * .15)};
+    case 'zoom-out':    return {opacity: p, transform: sc(1.15 - p * .15)};
+    case 'pop':
+      return {opacity: fade, transform: sc(.6 + remSpring(9, u) * .4)};
+    case 'bounce-up':
+      return {opacity: fade, transform: `translateY(${(1 - remSpring(11, u)) * B}px)`};
+    case 'rotate-in': {
+      const s = remSpring(12, u);
+      return {opacity: fade,
+              transform: `rotate(${(1 - s) * -14}deg) ` + sc(.9 + s * .1)};
+    }
+    case 'flip-x':
+      return {opacity: fade,
+              transform: `perspective(1200px) rotateX(${(1 - remSpring(14, u)) * 90}deg)`};
+    case 'flip-y':
+      return {opacity: fade,
+              transform: `perspective(1200px) rotateY(${(1 - remSpring(14, u)) * 90}deg)`};
+    case 'blur-in':
+      return {opacity: p, transform: sc(1.04 - p * .04),
+              filter: `blur(${(rest * 18).toFixed(2)}px)`};
+    default:            return {opacity: 1, transform: ''};
+  }
 }
 
 function stopRemotionPreview() {
@@ -8517,9 +8579,21 @@ function paintRemotion(t) {
     el.style.zIndex = String(Math.round(num(st.zIndex, 0)));
 
     const mot = remMotionAt(c, local);
+    // Moi do dai TINH BANG PIXEL trong transform deu la pixel cua khung
+    // composition (1080x1920), phai quy ve pixel cua khung xem thu. Ke ca
+    // `perspective`: de nguyen 1200px tren mot the rong ~310px thi cu lat
+    // trong preview phang hon han ban render. Dung co `g` — mot preset chi co
+    // mot phep moi loai, nhung de sot thi lan sau them preset la lech ngay.
     const motionTf = mot.transform
-      .replace(/translateY\(([-0-9.]+)px\)/, (_, n) => `translateY(${(+n * scale).toFixed(3)}px)`)
-      .replace(/translateX\(([-0-9.]+)px\)/, (_, n) => `translateX(${(+n * scale).toFixed(3)}px)`);
+      .replace(/translateY\(([-0-9.]+)px\)/g, (_, n) => `translateY(${(+n * scale).toFixed(3)}px)`)
+      .replace(/translateX\(([-0-9.]+)px\)/g, (_, n) => `translateX(${(+n * scale).toFixed(3)}px)`)
+      .replace(/perspective\(([-0-9.]+)px\)/g, (_, n) => `perspective(${(+n * scale).toFixed(3)}px)`);
+    // blur cung la pixel cua composition. Khong dat lai '' thi clip doi tu
+    // blur-in sang preset khac van dinh nguyen do mo cu.
+    el.style.filter = mot.filter
+      ? mot.filter.replace(/blur\(([-0-9.]+)px\)/g,
+          (_, n) => `blur(${(+n * scale).toFixed(3)}px)`)
+      : '';
     const baseScale = num(st.scale, 1), rotate = num(st.rotate, 0);
     el.style.transform = [motionTf, baseScale === 1 ? '' : `scale(${baseScale})`,
       rotate === 0 ? '' : `rotate(${rotate}deg)`].filter(Boolean).join(' ') || 'none';
@@ -10131,6 +10205,10 @@ api('/api/init').then(d => {
   NGUON = d.nguon; NGBO = (d.nguon.bo || [])[0] || 'khongsocho';
   TEXTC = d.text;
   CROPS = d.crops || [''];
+  if (d.remotion && Array.isArray(d.remotion.motions) && d.remotion.motions.length) {
+    REM_MOTIONS = d.remotion.motions;
+    REM_MOTION_LBL = d.remotion.motion_lbl || {};
+  }
   TRC = d.trans || null;
   drawTransPane();
   YTDLP = !!d.ytdlp;

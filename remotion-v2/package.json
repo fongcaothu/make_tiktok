@@ -10,7 +10,15 @@
     "test": "node --import tsx --test src/**/*.test.ts"
   },
   "dependencies": {
+    "@remotion/animation-utils": "4.0.516",
     "@remotion/cli": "4.0.516",
+    "@remotion/layout-utils": "4.0.516",
+    "@remotion/lottie": "4.0.516",
+    "@remotion/motion-blur": "4.0.516",
+    "@remotion/noise": "4.0.516",
+    "@remotion/paths": "4.0.516",
+    "@remotion/shapes": "4.0.516",
+    "@remotion/transitions": "4.0.516",
     "react": "19.2.3",
     "react-dom": "19.2.3",
     "remotion": "4.0.516"

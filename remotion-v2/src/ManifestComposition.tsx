@@ -7,6 +7,7 @@ import {
   Sequence,
   staticFile,
   useCurrentFrame,
+  useVideoConfig,
 } from 'remotion';
 import {motionStyle} from './motion';
 import type {ManifestLayer, RenderManifest} from './types';
@@ -29,11 +30,15 @@ const VisualLayer: React.FC<{layer: Exclude<ManifestLayer, {type: 'audio'}>}> = 
   layer,
 }) => {
   const frame = useCurrentFrame();
+  // fps that phai di kem: mot nua so preset chay bang `spring`, ma spring tinh
+  // nhip theo fps chu khong theo so frame.
+  const {fps} = useVideoConfig();
   const animated = motionStyle(
     layer.motion,
     frame,
     layer.durationInFrames,
     layer.motionFrames,
+    fps,
   );
   const baseScale = layer.style?.scale ?? 1;
   const rotate = layer.style?.rotate ?? 0;
@@ -49,6 +54,7 @@ const VisualLayer: React.FC<{layer: Exclude<ManifestLayer, {type: 'audio'}>}> = 
     opacity: animated.opacity * (layer.style?.opacity ?? 1),
     transform,
     transformOrigin: 'center center',
+    ...(animated.filter ? {filter: animated.filter} : {}),
   };
 
   if (layer.type === 'text') {

@@ -63,8 +63,29 @@ MISSING = object()       # phan biet "khong gui truong" voi "gui null de xoa"
 # khoi dong nhu cu va chi danh thuc Node/Remotion sau khi nguoi dung bam khoi
 # tao layer Remotion trong workspace.
 REMOTION_TYPES = {"image", "video", "audio", "text"}
-REMOTION_MOTIONS = {"none", "fade", "slide-up", "slide-left",
-                    "zoom-in", "zoom-out"}
+# Preset chuyen dong cua clip Remotion. Ban khai GOC la union `MotionName` trong
+# remotion-v2/src/types.ts — day chi la ban sao de kiem manifest gui len va de
+# do danh sach cho o chon tren ban dung. Hai ben lech nhau thi
+# test_remotion_workspace.py bao ngay; dung sap xep lai, thu tu nay chinh la
+# thu tu hien trong o chon.
+REMOTION_MOTIONS = (
+    "none", "fade",
+    "slide-up", "slide-down", "slide-left", "slide-right",
+    "zoom-in", "zoom-out",
+    "pop", "bounce-up", "rotate-in", "flip-x", "flip-y", "blur-in",
+)
+# Nhan tieng Viet, dung nep cua TRANS_LBL / MOTION_LBL: engine chi biet khoa,
+# nguoi dung chi doc nhan. Preset nao chua co nhan thi hien nguyen khoa.
+REMOTION_MOTION_LBL = {
+    "none": "Không", "fade": "Mờ dần vào",
+    "slide-up": "Trượt lên", "slide-down": "Trượt xuống",
+    "slide-left": "Trượt sang trái", "slide-right": "Trượt sang phải",
+    "zoom-in": "Phóng to dần", "zoom-out": "Thu nhỏ dần",
+    "pop": "Bật ra (nhún)", "bounce-up": "Nảy lên (nhún)",
+    "rotate-in": "Xoay vào (nhún)",
+    "flip-x": "Lật trên–dưới", "flip-y": "Lật trái–phải",
+    "blur-in": "Nét dần",
+}
 
 # VieNeu chay ONNX CPU nhung moi tien trinh van nap mot bo model lon. V1 la
 # server duy nhat, vi vay lock trong tien trinh la du de xep hang cac job TTS.
@@ -7108,6 +7129,12 @@ class Handler(BaseHTTPRequestHandler):
                     # Danh sach ti le cat cua b-roll doc thang tu ENGINE, khong
                     # chep tay sang JS — them mot ti le thi chi sua mot cho.
                     "crops": list(ENGINE.CROPS),
+                    # Layer Remotion: chi la BANG KHAI (loai clip + preset
+                    # chuyen dong), khong danh thuc Node. Duong duy nhat goi
+                    # engine van la /api/remotion-init.
+                    "remotion": {"types": sorted(REMOTION_TYPES),
+                                 "motions": list(REMOTION_MOTIONS),
+                                 "motion_lbl": REMOTION_MOTION_LBL},
                     # Chuyen canh: ten lay tu chinh ffmpeg tren may nay, nhan
                     # tieng Viet lay tu TRANS_LBL — xem trans_catalog().
                     "trans": trans_catalog(),
@@ -7687,7 +7714,7 @@ class Handler(BaseHTTPRequestHandler):
                     "reused": False,
                     "remotion": remotion_default(total),
                     "types": sorted(REMOTION_TYPES),
-                    "motions": sorted(REMOTION_MOTIONS),
+                    "motions": list(REMOTION_MOTIONS),
                 })
             if u.path == "/api/broll-add":
                 n = int(self.headers.get("Content-Length", 0))
