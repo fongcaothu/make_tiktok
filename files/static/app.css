@@ -1839,6 +1839,8 @@
   /* Thu vien element: o mang ANH XEM TRUOC that cua element (remotion.media
      phuc vu), vi ten mot minh khong noi duoc no trong the nao. Hai cot — o
      nho hon nua thi anh 16:9 chi con vai chuc pixel, nhin khong ra gi. */
+  .elblanks{display:flex;gap:6px;margin-top:8px}
+  .elblanks button{flex:1;min-width:0;justify-content:center}
   .ellist{flex:1;min-height:0;overflow-y:auto;padding:10px 12px 14px}
   .elgrid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
   .eltile{position:relative;border:1px solid var(--line);border-radius:9px;

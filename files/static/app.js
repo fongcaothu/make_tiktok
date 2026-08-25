@@ -4313,12 +4313,23 @@ function drawElementPane() {
   const hit = REM_ELEMENTS.filter(e => !q
     || (e.title + ' ' + e.category + ' ' + e.slug).toLowerCase().includes(q));
   $('elcount').textContent = REM_ELEMENTS.length || '';
-  head.innerHTML = REM_ELEMENTS.length
+  // Ba nut nay la duong DUY NHAT tao clip Remotion loai anh / video / chu —
+  // thu vien ben duoi chi tao clip `element`. Bo chung di thi ba loai kia con
+  // trong schema ma khong co cach nao tao ra.
+  const blanks = `<div class="elblanks">${
+    [['image', 'img'], ['video', 'vid'], ['text', 'txt']].map(([t, icon]) =>
+      `<button class="sm btnic" data-newrem="${t}"
+               title="Thêm clip ${REM_TYPE_LABEL[t]} vào layer Remotion">${
+        ic(icon)} ${REM_TYPE_LABEL[t]}</button>`).join('')}</div>`;
+  head.innerHTML = (REM_ELEMENTS.length
     ? `<input id="elq" class="txq" placeholder="Tìm element…" value="${esc(ELQ)}"
               aria-label="Tìm element">
        <div class="fnote">Kéo một ô xuống track Remotion, hoặc bấm để thêm tại thanh trắng.</div>`
     : `<div class="fnote">Chưa có element nào. Chạy <code>npm run elements:sync</code>
-         trong <code>remotion-v2/</code> để tải thư viện về.</div>`;
+         trong <code>remotion-v2/</code> để tải thư viện về.</div>`) + blanks;
+  head.querySelectorAll('[data-newrem]').forEach(b => {
+    b.onclick = () => addRemotionClip(remotionClip(b.dataset.newrem));
+  });
   if ($('elq')) {
     $('elq').oninput = () => { ELQ = $('elq').value; drawElementPane(); };
     $('elq').onkeydown = e => e.stopPropagation();
