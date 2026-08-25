@@ -40,7 +40,8 @@ type Mot = {opacity: number; transform: string; filter?: string};
 
 // app.js la script cho trinh duyet (dung document, fetch...), khong nap ca file
 // vao node duoc. Boc dung ba khai bao can dung — chung chi phu thuoc Math.
-const loadPreviewMotion = (): ((c: unknown, frame: number) => Mot) => {
+const loadPreviewMotion = (): ((motion: string, frame: number,
+                              dur: number, span: number) => Mot) => {
   const src = readFileSync(APP_JS, 'utf8');
   const cut = (from: string, to: string) => {
     const a = src.indexOf(from);
@@ -72,9 +73,8 @@ test('preview motion matches the render for every preset and frame', () => {
   for (const motion of ALL) {
     for (const span of [8, 15, 20, 45]) {
       for (let frame = 0; frame <= span * 2; frame += 1) {
-        const clip = {motion, durationInFrames: 90, motionFrames: span};
         const a = motionStyle(motion, frame, 90, span, 30);
-        const b = remMotionAt(clip, frame);
+        const b = remMotionAt(motion, frame, 90, span);
 
         // makeTransform tra 'none' khi khong co phep nao; ben preview la ''.
         const at = a.transform === 'none' ? '' : a.transform;
@@ -112,7 +112,6 @@ test('the preview spring table came from the real spring, not a guess', () => {
   const remMotionAt = loadPreviewMotion();
   // Neu ai do thay bang bang mot cong thuc easing thuong, cu vot qua se mat.
   const peak = Math.max(...Array.from({length: 40}, (_, f) =>
-    nums(remMotionAt({motion: 'pop', durationInFrames: 90, motionFrames: 20}, f)
-      .transform)[0]));
+    nums(remMotionAt('pop', f, 90, 20).transform)[0]));
   assert.ok(peak > 1, `preview khong con vot qua: ${peak}`);
 });

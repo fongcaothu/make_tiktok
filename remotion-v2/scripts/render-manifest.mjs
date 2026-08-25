@@ -50,7 +50,7 @@ const validateManifest = (value) => {
   positiveInt(value.fps, 'fps');
   positiveInt(value.durationInFrames, 'durationInFrames');
   if (!Array.isArray(value.layers)) throw new Error('layers must be an array');
-  const validTypes = new Set(['image', 'video', 'audio', 'text']);
+  const validTypes = new Set(['image', 'video', 'text', 'element']);
   value.layers.forEach((layer, index) => {
     if (!layer || typeof layer !== 'object' || !validTypes.has(layer.type)) {
       throw new Error(`layers[${index}].type is invalid`);
@@ -61,6 +61,12 @@ const validateManifest = (value) => {
     positiveInt(layer.durationInFrames, `layers[${index}].durationInFrames`);
     if (layer.type === 'text') {
       if (typeof layer.text !== 'string') throw new Error(`layers[${index}].text is required`);
+    } else if (layer.type === 'element') {
+      // Element khong co file di kem: no la mot component da nam san trong
+      // src/elements, chi tra theo slug.
+      if (typeof layer.el !== 'string' || !layer.el) {
+        throw new Error(`layers[${index}].el is required`);
+      }
     } else if (typeof layer.src !== 'string' || !layer.src) {
       throw new Error(`layers[${index}].src is required`);
     }
@@ -71,7 +77,7 @@ const validateManifest = (value) => {
 const prepareAssets = (manifest, manifestPath, assetDir, jobId) => ({
   ...manifest,
   layers: manifest.layers.map((layer, index) => {
-    if (layer.type === 'text') return layer;
+    if (layer.type === 'text' || layer.type === 'element') return layer;
     const source = isAbsolute(layer.src)
       ? layer.src
       : resolve(dirname(manifestPath), layer.src);

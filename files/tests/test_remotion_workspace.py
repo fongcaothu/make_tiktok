@@ -19,29 +19,52 @@ SPEC.loader.exec_module(WEBUI)
 class RemotionWorkspaceTests(unittest.TestCase):
     def test_normalize_keeps_every_clip_property(self):
         raw = {
-            "width": 1080,
-            "height": 1920,
-            "fps": 30,
-            "durationInFrames": 10,
+            "width": 1080, "height": 1920, "fps": 30,
             "background": "transparent",
             "layers": [{
-                "id": "title",
-                "type": "text",
-                "text": "Xin chào",
-                "from": 12,
-                "durationInFrames": 60,
-                "motion": "zoom-in",
-                "motionFrames": 18,
+                "id": "title", "type": "text", "text": "Xin chào",
+                "at": 0.4, "dur": 2, "lane": 1,
+                "x": 50, "y": 80, "scale": 70, "round": 0,
+                "anim_in": "zoom-in", "adur": 0.6,
                 "fontSize": 88,
                 "customFutureProperty": {"enabled": True},
-                "style": {"x": 90, "zIndex": 7},
             }],
         }
         got = WEBUI.normalize_remotion(raw)
         clip = got["layers"][0]
         self.assertEqual(clip["customFutureProperty"], {"enabled": True})
-        self.assertEqual(clip["style"], {"x": 90, "zIndex": 7})
-        self.assertEqual(got["durationInFrames"], 72)
+        self.assertEqual(clip["fontSize"], 88)
+        self.assertEqual((clip["at"], clip["dur"], clip["lane"]), (0.4, 2.0, 1))
+
+    # Clip Remotion dung dung bo truong cua b-roll: giay va % khung. Plan cu thi
+    # ghi frame va hop pixel, phai doi mot lan luc nap — thieu buoc nay thi mo
+    # lai mot project cu la moi clip nhay ve giay 0 voi do dai 0.
+    def test_old_frame_plan_migrates_to_seconds_and_percent(self):
+        raw = {
+            "width": 1080, "height": 1920, "fps": 30,
+            "background": "transparent",
+            "layers": [{
+                "type": "text", "text": "cũ", "from": 30, "durationInFrames": 60,
+                "motion": "pop", "motionFrames": 15,
+                # Hop cu neo GOC TREN-TRAI; hop moi neo TAM.
+                "style": {"x": 0, "y": 900, "width": 1080, "height": 200},
+            }],
+        }
+        clip = WEBUI.normalize_remotion(raw)["layers"][0]
+        self.assertEqual((clip["at"], clip["dur"]), (1.0, 2.0))
+        self.assertEqual((clip["x"], clip["scale"]), (50.0, 100.0))
+        self.assertAlmostEqual(clip["y"], 52.083, places=2)
+        self.assertEqual((clip["anim_in"], clip["adur"]), ("pop", 0.5))
+        self.assertNotIn("style", clip)
+
+    # Layer tieng cua Remotion da bo: giong doc va nhac deu co track rieng roi.
+    def test_audio_clips_are_dropped(self):
+        raw = {"width": 1080, "height": 1920, "fps": 30, "layers": [
+            {"type": "audio", "src": "a.mp3", "at": 0, "dur": 1},
+            {"type": "text", "text": "giữ", "at": 0, "dur": 1},
+        ]}
+        got = WEBUI.normalize_remotion(raw)
+        self.assertEqual([c["type"] for c in got["layers"]], ["text"])
 
     def test_plan_autosave_persists_remotion_container(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -79,28 +102,43 @@ class RemotionWorkspaceTests(unittest.TestCase):
 
         self.assertTrue(Path(manifest["layers"][0]["src"]).is_absolute())
 
-    def test_transparent_manifest_stops_at_last_clip(self):
-        raw = WEBUI.remotion_default(10)
-        raw["layers"] = [{
-            "type": "text", "text": "short", "from": 20,
-            "durationInFrames": 30,
-        }]
-
+    # Khong con "do dai container" rieng nua: composite dai bang clip cuoi ket
+    # thuc o dau, dung nhu track b-roll / the chu. Timeline chinh van giu nguyen
+    # do dai — overlay WebM ngan hon chi la mot lop tu het hieu luc.
+    def test_manifest_duration_follows_the_last_clip(self):
+        raw = WEBUI.remotion_default()
+        raw["layers"] = [
+            {"type": "text", "text": "một", "at": 0.5, "dur": 1},
+            {"type": "text", "text": "hai", "at": 2.0, "dur": 1.5, "lane": 1},
+        ]
         manifest = WEBUI.remotion_manifest(Path("/tmp"), raw)
+        self.assertEqual(manifest["durationInFrames"], 105)   # (2.0 + 1.5) * 30
 
-        self.assertEqual(manifest["durationInFrames"], 50)
-
-    def test_opaque_manifest_keeps_root_duration(self):
-        raw = WEBUI.remotion_default(10)
-        raw["background"] = "#000000"
+    # % khung + giay cua ban dung -> pixel + frame cua engine. Day la cho DUY
+    # NHAT biet ca hai he don vi, nen no phai co bai kiem rieng.
+    def test_manifest_converts_percent_and_seconds_to_pixels_and_frames(self):
+        raw = WEBUI.remotion_default()
         raw["layers"] = [{
-            "type": "text", "text": "short", "from": 20,
-            "durationInFrames": 30,
+            "type": "element", "el": "data/number-counter",
+            "at": 1.0, "dur": 2.0, "x": 50, "y": 25, "scale": 50,
+            "round": 10, "anim_in": "pop", "adur": 0.4,
         }]
+        layer = WEBUI.remotion_manifest(Path("/tmp"), raw)["layers"][0]
+        self.assertEqual((layer["from"], layer["durationInFrames"]), (30, 60))
+        self.assertEqual((layer["motion"], layer["motionFrames"]), ("pop", 12))
+        self.assertTrue(layer["centered"])
+        # x/y la TAM chu khong phai goc tren-trai.
+        self.assertEqual((layer["style"]["x"], layer["style"]["y"]), (540.0, 480.0))
+        self.assertEqual(layer["style"]["width"], 540.0)
+        # Hop giu dung ti le goc cua element (1920x1080).
+        self.assertAlmostEqual(layer["style"]["height"], 303.75, places=2)
 
-        manifest = WEBUI.remotion_manifest(Path("/tmp"), raw)
-
-        self.assertEqual(manifest["durationInFrames"], 300)
+    def test_element_clip_needs_a_slug_the_library_knows(self):
+        raw = WEBUI.remotion_default()
+        raw["layers"] = [{"type": "element", "el": "khong/co-that",
+                          "at": 0, "dur": 1}]
+        with self.assertRaises(ValueError):
+            WEBUI.remotion_manifest(Path("/tmp"), raw)
 
     def test_remotion_log_progress_covers_render_and_encode(self):
         self.assertEqual(WEBUI.remotion_progress("Rendered 50/100"), 0.025)

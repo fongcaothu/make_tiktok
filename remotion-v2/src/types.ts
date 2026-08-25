@@ -36,6 +36,11 @@ type TimedLayer = {
   motion?: MotionName;
   motionFrames?: number;
   style?: LayerStyle;
+  // Ban dung lam viec bang % khung va giay, giong moi layer khac cua no; server
+  // quy ra pixel/frame roi bat co nay. Khi bat, style.x/y la TAM cua clip chu
+  // khong phai goc tren-trai, va style.height bo trong nghia la "tu cao theo
+  // noi dung" (the chu nhieu dong).
+  centered?: boolean;
 };
 
 export type ImageLayer = TimedLayer & {
@@ -52,11 +57,12 @@ export type VideoLayer = TimedLayer & {
   volume?: number;
 };
 
-export type AudioLayer = TimedLayer & {
-  type: 'audio';
-  src: string;
-  trimBefore?: number;
-  volume?: number;
+// Mot element cua bo Remotion Elements, tra ve theo slug trong registry.gen.ts.
+// Element tu ve o kich thuoc goc cua no (elementWidth x elementHeight); lop nay
+// chi dat no vao mot hop rong `style.width` px roi thu phong cho vua.
+export type ElementLayer = TimedLayer & {
+  type: 'element';
+  el: string;
 };
 
 export type TextLayer = TimedLayer & {
@@ -72,7 +78,8 @@ export type TextLayer = TimedLayer & {
   padding?: number;
 };
 
-export type ManifestLayer = ImageLayer | VideoLayer | AudioLayer | TextLayer;
+export type ManifestLayer =
+  | ImageLayer | VideoLayer | TextLayer | ElementLayer;
 
 export type RenderManifest = {
   width: number;

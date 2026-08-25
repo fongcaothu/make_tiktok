@@ -1115,7 +1115,32 @@ một WebM VP8 có alpha, rồi ghép vào đường ffmpeg cũ như một clip 
 | state | khoá `remotion` trong `_plan.json`; `normalize_remotion()` giữ **toàn bộ** thuộc tính của từng clip, không lọc khoá |
 | engine | `remotion-v2/` — Remotion 4.0.516 + React 19, chạy bằng Node 22 |
 | cầu nối | `files/remotion_bridge.py` → `remotion-v2/scripts/render-manifest.mjs` |
-| composition | chỉ đăng ký đúng một cái: `ManifestVideo` (`src/Root.tsx` → `ManifestComposition.tsx`) |
+| composition | chỉ đăng ký đúng một cái cho bàn dựng: `ManifestVideo` (`src/Root.tsx` → `ManifestComposition.tsx`) |
+
+**Clip Remotion dùng ĐÚNG bộ trường của B-roll và thẻ chữ** — `at`/`dur` (giây),
+`lane`, `x`/`y`/`scale`/`round` (% khung), `anim_in`/`adur`. Nhờ vậy nó đi chung
+gần hết đường code của hai layer kia: `drawClips`, `clipDrag`, lằn, khung chọn
+trên khung xem thử, kéo/phóng, căn lề, cắt, nhân đôi, chép thuộc tính. Bảng
+Thuộc tính cũng đúng bố cục ấy: nhóm **Cơ bản** (Cỡ · Bo góc · phần riêng theo
+loại) rồi nhóm **Chuyển động**.
+
+**Khác duy nhất là THƯ VIỆN HIỆU ỨNG**: 14 preset của Remotion thay cho 18 hiệu
+ứng của V1. Không có ô toạ độ, z-index, opacity, rotate, ID hay "motion frames"
+— chỗ đặt kéo trên khung xem thử, thời gian kéo trên timeline, thứ tự chồng lớp
+là thứ tự lằn, y như mọi layer khác.
+
+Bốn loại clip: `image` · `video` · `text` · `element`. **Không có `audio`** —
+giọng đọc và nhạc đã có track riêng; thêm một đường tiếng thứ ba chỉ làm người
+dùng phải nhớ nó nằm ở đâu. Plan cũ có clip `audio` thì `normalize_remotion()`
+bỏ nó đi khi nạp.
+
+**Quy đổi giây/% ↔ frame/pixel nằm ở ĐÚNG MỘT CHỖ: `remotion_manifest()`.** Bàn
+dựng không bao giờ thấy frame, engine không bao giờ thấy %. Hộp gửi cho engine
+neo theo **tâm** (`centered: true`), nên `ManifestComposition` chèn
+`translate(-50%, -50%)` trước mọi phép khác; bỏ trống `style.height` nghĩa là tự
+cao theo nội dung (thẻ chữ nhiều dòng). Plan cũ ghi frame + hộp pixel neo góc
+trên-trái thì được đổi một lần lúc nạp — thiếu bước đó, mở lại project cũ là mọi
+clip nhảy về giây 0 với độ dài 0.
 
 **Node chỉ được đánh thức ở đúng một chỗ: `POST /api/remotion-init`.** Import
 `remotion_bridge` là lazy ngay trong route đó và trong nhánh render có manifest;
@@ -1240,13 +1265,28 @@ Phụ thuộc kéo theo (đều pin đúng bản của core): `@remotion/caption
 `effects` · `google-fonts` · `layout-utils` · `media` · `rough-notation` ·
 `sfx` · `shapes`, cộng `@turf/turf` và `maplibre-gl` cho hai element bản đồ.
 
-**Chưa nối được vào layer Remotion của bàn dựng.** Manifest hôm nay chỉ có bốn
-loại clip (`image` · `video` · `audio` · `text`), còn element là component React
-**không nhận prop** (`ComponentType<Record<string, never>>`) với nội dung viết
-cứng bên trong. Muốn chọn element từ bàn dựng thì phải thêm loại clip thứ năm và
-một bảng khai prop cho từng element — việc đó chưa làm. Hôm nay đường dùng là mở
-Studio, sửa ngay trên canvas (phần lớn element dựng bằng `Interactive.Div` nên
-sửa được bằng chuột), rồi render ra file.
+**Thư viện element nằm ở tab thứ ba của bảng Thuộc tính.** Kéo một ô xuống track
+Remotion là ra một clip ngay tại chỗ thả (lằn tính theo chiều dọc); bấm một ô thì
+clip rơi vào thanh trắng — đường đó cũng là đường duy nhất trên điện thoại, vì
+chạm một ngón **không** sinh ra kéo thả HTML5 (đúng bài học của thư viện Chuyển
+cảnh). Độ dài mặc định lấy đúng độ dài tác giả element khai, không phải một con
+số tròn: nhiều element kể một câu chuyện có mở đầu và kết.
+
+Ô trong thư viện mang **ảnh xem trước thật** của element (`remotion.media` phục
+vụ, `elements.json` giữ URL) — tên một mình không nói được nó trông thế nào.
+
+**Khung xem thử hiện element bằng chính tấm ảnh đó, không chạy React.** Chỗ đặt,
+cỡ, nhịp, hiệu ứng thì vẫn tính thật và khớp bản render; chỉ phần ruột của
+element là một khung đứng yên. Bàn dựng không có cách nào chạy một composition
+Remotion.
+
+**Element chưa nhận prop.** 24/30 element viết cứng nội dung bên trong
+(`React.FC` không tham số); 6 element còn lại (3 phụ đề, 2 bản đồ, spinning text
+wheel) có sẵn props nhưng bàn dựng chưa đổ vào. Muốn sửa chữ trong một element
+thì hôm nay phải mở `npm run studio` — phần lớn element dựng bằng
+`Interactive.Div` nên chỉnh được bằng chuột. Cho element nhận prop nghĩa là
+**fork từng file** (đổi hằng số trong đó thành prop), làm được nhưng là việc của
+từng element một.
 
 ### Tách nền b-roll — nút trong nhóm Cơ bản
 

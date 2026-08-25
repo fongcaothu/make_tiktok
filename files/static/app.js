@@ -255,8 +255,7 @@ const layLock = k => !!(LAYS[k] && LAYS[k].lock);
 // Layer cua mot loai clip. Giong va nhac chung mot track Audio.
 const KIND_LAY = {scene: 'src', broll: 'broll', text: 'text',
                   voice: 'audio', music: 'audio', hook: 'hook',
-                  nguon: 'hook', bg: 'bg', remotion: 'remotion',
-                  'remotion-root': 'remotion'};
+                  nguon: 'hook', bg: 'bg', remotion: 'remotion'};
 const kindLock = k => layLock(KIND_LAY[k] || k);
 const kindOff  = k => layOff(KIND_LAY[k] || k);
 
@@ -364,8 +363,8 @@ const clipEnd = c => (c.at || 0) + (c.dur || 0);
 const trackEnd = arr => arr.reduce((m, c) => Math.max(m, clipEnd(c)), 0);
 const remotionFps = () => Math.max(1, +(REM && REM.fps) || 30);
 const remotionArr = () => (REM && Array.isArray(REM.layers)) ? REM.layers : [];
-const remotionTotal = () => remotionArr().length
-  ? Math.max(1, +(REM.durationInFrames || 1)) / remotionFps() : 0;
+// Do dai layer = clip cuoi ket thuc o dau — dung ham chung voi b-roll/the chu.
+const remotionTotal = () => trackEnd(remotionArr());
 const audioList = kind => (curInfo && (kind === 'voice' ? curInfo.voices : curInfo.musics)) || [];
 function audioMeta(kind, c) {
   const all = audioList(kind);
@@ -487,7 +486,9 @@ function animOf(name) {               // -> {fade, v:[vx,vy], k, ease}
           ease: OV_EASE[fx.e || 'cubic']};
 }
 
-const ovArr = k => k === 'text' ? TX : BR;
+// Remotion di chung duong voi b-roll va the chu o MOI cho keo/chon/can le.
+const OV_KINDS = new Set(['broll', 'text', 'remotion']);
+const ovArr = k => k === 'text' ? TX : k === 'remotion' ? remotionArr() : BR;
 const animDur = c => Math.max(0.05, Math.min(c.adur == null ? 0.5 : c.adur,
                                              (c.dur || 0) / 2));
 
@@ -1334,7 +1335,7 @@ function clipBounds(arr, k) {
 // TRONG MOT LAN thi van khong duoc chong nhau: nhin ra ngay clip nao dai bao
 // nhieu, va thu tu de len nhau con ro rang. Muon hai clip cung hien mot luc thi
 // tach chung ra hai lan — do moi la cho de lam viec do.
-const LANE_H = {broll: 40, text: 36, voice: 44, music: 32};
+const LANE_H = {broll: 40, text: 36, remotion: 34, voice: 44, music: 32};
 const laneOf = c => Math.max(0, Math.round(c.lane || 0));
 const laneCount = arr => arr.reduce((m, c) => Math.max(m, laneOf(c) + 1), 1);
 const laneKind = arr => arr === BR ? 'broll' : arr === TX ? 'text'
@@ -1583,7 +1584,7 @@ function drawClips(body, arr, cls, inner, kind, srcLen, onOpen, laneH) {
       if (hitSel(e, kind, arr[k])) return;
       const clip = arr[k];
       SELKIND = kind; SELI = k;
-      if (kind === 'broll' || kind === 'text') ovFocus(kind);
+      if (OV_KINDS.has(kind)) ovFocus(kind);
       redrawSelection();
       const full = typeof srcLen === 'function' ? srcLen(clip) : srcLen;
       clipDrag(e, clip, 'move', full, arr, k);
@@ -1754,29 +1755,29 @@ function drawOvTrack(kind) {
 }
 
 // ======================================================== layer Remotion
-// Day la MOT container tuy chon trong timeline V1. Moi hang con la mot layer
-// cua manifest Remotion (image / video / audio / text), nhung tren workspace
-// no van la mot clip co from + durationInFrames. Node chi duoc danh thuc trong
-// initRemotion(); mo app hay mo project thuong khong goi route do.
-const REM_TYPE_LABEL = {image: 'Ảnh', video: 'Video', audio: 'Audio', text: 'Chữ'};
+// Mot container tuy chon trong timeline V1, ve bang Remotion roi ghep vao nhu
+// mot lop phu co alpha. Clip cua no dung DUNG bo truong cua b-roll va the chu —
+// at/dur (giay), lane, x/y/scale/round (% khung), anim_in/adur — nen no dung
+// chung gan het duong code cua hai layer kia: drawClips, clipDrag, lan, khung
+// chon tren khung xem thu, keo/phong, can le. Khac duy nhat la THU VIEN HIEU
+// UNG: 14 preset cua Remotion, khong phai 18 hieu ung cua V1.
+//
+// Node chi duoc danh thuc trong initRemotion(); mo app hay mo project thuong
+// khong goi route do.
+const REM_TYPE_LABEL = {image: 'Ảnh', video: 'Video', text: 'Chữ',
+                        element: 'Element'};
 // Danh sach preset KHONG chep tay o day: /api/init day thang REMOTION_MOTIONS
 // cua server sang (server lai la ban sao cua union MotionName ben types.ts).
 // Gia tri duoi chi la luoi chan cho lan ve dau tien, truoc khi /api/init ve.
 let REM_MOTIONS = ['none', 'fade'];
 let REM_MOTION_LBL = {none: 'Không', fade: 'Mờ dần vào'};
+let REM_ELEMENTS = [];                 // thu vien element, nap tu /api/init
 
-function remotionFitDuration(shrink=true) {
-  if (!REM) return;
-  const end = remotionArr().reduce((m, c) => Math.max(m,
-    Math.max(0, +c.from || 0) + Math.max(1, +c.durationInFrames || 1)), 1);
-  REM.durationInFrames = shrink ? end : Math.max(end, +REM.durationInFrames || 1);
-}
+const remEl = slug => REM_ELEMENTS.find(x => x.slug === slug) || null;
 
-async function initRemotion(addAfter=false) {
-  if (REM_BUSY || REM) {
-    if (REM && addAfter) addRemotionClip();
-    return;
-  }
+async function initRemotion(after=null) {
+  if (REM_BUSY) return;
+  if (REM) { if (after) after(); return; }
   REM_BUSY = true;
   drawRemotionTrack();
   try {
@@ -1784,10 +1785,9 @@ async function initRemotion(addAfter=false) {
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({folder: cur, total: Math.max(planTotal(), 5)})});
     REM = d.remotion;
-    SELKIND = 'remotion-root'; SELI = 0; MULTI = [];
     redraw();
     toast('Remotion đã sẵn sàng — chỉ project này mới bật engine');
-    if (addAfter) addRemotionClip();
+    if (after) after();
   } catch (e) {
     toast(e.message);
   } finally {
@@ -1796,139 +1796,78 @@ async function initRemotion(addAfter=false) {
   }
 }
 
+// Bam nhan track = THEM clip, dung nep cua moi layer khac (Chu -> them the chu,
+// B-roll -> chon anh). Lan dau bam thi phai danh thuc engine truoc.
 function remotionLayerClick() {
   if (layLock('remotion')) { toast('Layer Remotion đang khoá'); return; }
-  if (!REM) { initRemotion(false); return; }
-  MULTI = []; SELKIND = 'remotion-root'; SELI = 0;
-  redrawSelection();
+  if (!REM) { initRemotion(() => openElementLib()); return; }
+  openElementLib();
 }
 
-function remotionClip(type) {
-  const fps = remotionFps();
-  const from = Math.max(0, Math.round(PVT * fps));
-  const dur = Math.max(1, Math.round(3 * fps));
-  const n = remotionArr().length + 1;
-  const common = {id: `${type}-${n}`, type, from, durationInFrames: dur,
-                  motion: 'none', motionFrames: Math.min(18, dur), style: {zIndex: n}};
-  if (type === 'text') return Object.assign(common, {
-    text: 'REMOTION', color: '#ffffff', fontFamily: 'Arial, sans-serif',
-    fontSize: 72, fontWeight: 700, lineHeight: 1.15, textAlign: 'center',
-    backgroundColor: 'transparent', padding: 0,
-  });
-  if (type === 'image') return Object.assign(common, {src: '', fit: 'contain'});
-  if (type === 'video') return Object.assign(common, {
-    src: '', fit: 'cover', trimBefore: 0, volume: 1,
-  });
-  return Object.assign(common, {src: '', trimBefore: 0, volume: 1});
+// Mot clip moi luon dat NGAY TAI thanh trang va tim lan con trong — y het
+// freeSlot() cua b-roll / the chu.
+function remotionClip(type, extra={}) {
+  const dur = extra.dur || 3;
+  const slot = freeSlotAt(remotionArr(), dur, PVT);
+  return Object.assign({
+    id: `${type}-${remotionArr().length + 1}`,
+    type, at: slot.at, dur, lane: slot.lane,
+    x: 50, y: 50, scale: 60, round: 0,
+    anim_in: 'fade', adur: 0.5,
+  }, type === 'text' ? {text: 'REMOTION', color: '#ffffff', fontSize: 90,
+                        fontWeight: 700, textAlign: 'center'}
+   : type === 'element' ? {}
+   : {src: '', fit: 'contain'}, extra);
 }
 
-function addRemotionClip() {
+function addRemotionClip(c) {
   if (layLock('remotion')) { toast('Layer Remotion đang khoá'); return; }
-  if (!REM) { initRemotion(true); return; }
-  openModal('Thêm clip vào Remotion',
-    `<label>Loại layer
-       <select id="remNewType">
-         <option value="image">Ảnh</option><option value="video">Video</option>
-         <option value="audio">Audio</option><option value="text">Chữ</option>
-       </select></label>
-     <div class="hint" style="margin-top:9px">Mỗi clip giữ nguyên bộ thuộc tính của manifest Remotion.</div>`,
-    `<button onclick="closeModal()">Huỷ</button><button class="go" id="remNewOk">Thêm</button>`);
-  $('remNewOk').onclick = () => {
-    const c = remotionClip($('remNewType').value);
-    REM.layers.push(c); remotionFitDuration(false);
-    SELKIND = 'remotion'; SELI = REM.layers.length - 1; MULTI = [];
-    closeModal(); setTime((c.from + c.durationInFrames / 2) / remotionFps());
-    redraw();
-  };
-}
-
-function remotionDrag(e, c, mode) {
-  if (e.button || layLock('remotion')) return;
-  e.preventDefault(); e.stopPropagation();
-  const fps = remotionFps(), x0 = e.clientX;
-  const f0 = Math.max(0, +c.from || 0), d0 = Math.max(1, +c.durationInFrames || 1);
-  const end0 = f0 + d0;
-  let moved = false;
-  const move = ev => {
-    const df = Math.round((ev.clientX - x0) / Math.max(.01, PXS) * fps);
-    if (Math.abs(ev.clientX - x0) > 3) moved = true;
-    if (mode === 'head') {
-      c.from = Math.max(0, Math.min(end0 - 1, f0 + df));
-      c.durationInFrames = end0 - c.from;
-    } else if (mode === 'tail') {
-      c.durationInFrames = Math.max(1, d0 + df);
-    } else c.from = Math.max(0, f0 + df);
-    remotionFitDuration(false);
-    redrawTracks(); paintStage(PVT);
-  };
-  const up = () => {
-    document.removeEventListener('mousemove', move);
-    document.removeEventListener('mouseup', up);
-    if (!moved) redrawSelection();
-    drawInspector(); savePlanSoon();
-  };
-  document.addEventListener('mousemove', move);
-  document.addEventListener('mouseup', up);
+  if (!REM) { initRemotion(() => addRemotionClip(c)); return; }
+  REM.layers.push(c);
+  ovSort('remotion');
+  MULTI = []; SELKIND = 'remotion'; SELI = remotionArr().indexOf(c);
+  setTime(c.at + c.dur / 2);
+  redraw();
 }
 
 function drawRemotionTrack() {
   const b = $('t-remotion'); if (!b) return;
-  const arr = remotionArr(), n = Math.max(1, arr.length);
+  const arr = remotionArr();
+  const n = arr.length ? laneCount(arr) : 1;
   const compact = b.closest('.trk').classList.contains('compact');
-  const h = compact ? 18 / n : 34;
+  const h = compact ? 18 / n : LANE_H.remotion;
   b.style.width = trackW() + 'px';
   b.style.height = (compact ? 18 : n * h) + 'px';
   b.innerHTML = '';
-  if (!REM) {
-    b.innerHTML = `<button class="addbtn" ${REM_BUSY ? 'disabled' : ''}
-      id="remInit">${ic('plus')}${ic('layers')} ${REM_BUSY ? 'Đang gọi Remotion…' : 'Khởi tạo Remotion'}</button>`;
-    $('nrem').textContent = REM_BUSY ? 'đang mở' : 'chưa khởi tạo';
-    if ($('remInit')) $('remInit').onclick = () => initRemotion(false);
+  if (!REM || !arr.length) {
+    b.innerHTML = `<button class="addbtn" ${REM_BUSY ? 'disabled' : ''} id="remInit">${
+      ic('plus')}${ic('layers')} ${REM_BUSY ? 'Đang gọi Remotion…'
+        : REM ? 'Thêm clip Remotion' : 'Khởi tạo Remotion'}</button>`;
+    $('nrem').textContent = REM_BUSY ? 'đang mở' : REM ? '' : 'chưa khởi tạo';
+    if ($('remInit')) $('remInit').onclick = () => remotionLayerClick();
     return;
   }
-  if (!arr.length) {
-    b.innerHTML = `<button class="addbtn" id="remAdd">${ic('plus')}${ic('layers')} Thêm clip Remotion</button>`;
-    $('remAdd').onclick = addRemotionClip;
-  } else {
-    arr.forEach((c, i) => {
-      const left = Math.max(0, (+c.from || 0) / remotionFps() * PXS);
-      const width = Math.max(24, Math.max(1, +c.durationInFrames || 1) / remotionFps() * PXS);
-      const on = (SELKIND === 'remotion' && SELI === i) || inMulti('remotion', c);
-      b.insertAdjacentHTML('beforeend',
-        `<div class="remblk rt-${esc(c.type)}${on ? ' on' : ''}" data-k="${i}"
-              style="left:${left}px;width:${width}px;top:${i * h + 3}px;height:${Math.max(12, h - 6)}px">
-           <i class="remgrip head" data-rh="${i}"></i>
-           <span>${esc(REM_TYPE_LABEL[c.type] || c.type)} · ${esc(c.id || `clip ${i + 1}`)}</span>
-           <button class="blkdel" data-rdel="${i}" title="Bỏ clip Remotion">✕</button>
-           <i class="remgrip tail" data-rt="${i}"></i>
-         </div>`);
-    });
-    b.querySelectorAll('.remblk').forEach(el => {
-      const c = arr[+el.dataset.k];
-      el.onmousedown = e => {
-        if (e.target.closest('button,.remgrip')) return;
-        if (hitSel(e, 'remotion', c)) return;
-        MULTI = []; SELKIND = 'remotion'; SELI = arr.indexOf(c);
-        setTime((c.from + c.durationInFrames / 2) / remotionFps());
-        redrawSelection(); remotionDrag(e, c, 'move');
-      };
-    });
-    b.querySelectorAll('[data-rh]').forEach(el => el.onmousedown = e =>
-      remotionDrag(e, arr[+el.dataset.rh], 'head'));
-    b.querySelectorAll('[data-rt]').forEach(el => el.onmousedown = e =>
-      remotionDrag(e, arr[+el.dataset.rt], 'tail'));
-    b.querySelectorAll('[data-rdel]').forEach(el => el.onclick = e => {
-      e.stopPropagation();
-      arr.splice(+el.dataset.rdel, 1); remotionFitDuration();
-      MULTI = []; SELKIND = 'remotion-root'; SELI = 0; redraw();
-    });
-    const end = arr.reduce((m, c) => Math.max(m,
-      (+c.from + +c.durationInFrames) / remotionFps()), 0);
-    b.insertAdjacentHTML('beforeend',
-      `<button class="addbtn tail" id="remTail" style="left:${end * PXS + 8}px" title="Thêm clip Remotion">${ic('plus')}</button>`);
-    $('remTail').onclick = addRemotionClip;
-  }
-  $('nrem').textContent = `${arr.length} clip · ${remotionFps()}fps`;
+  drawClips(b, arr, 'remblk', c => {
+    const el = c.type === 'element' ? remEl(c.el) : null;
+    const thumb = c.type === 'element' && el && el.poster
+      ? `<img src="${esc(el.poster)}" draggable="false">`
+      : c.type === 'image' || c.type === 'video'
+        ? (c.src ? `<img src="${fileURL(cur + '/' + c.src)}" draggable="false">` : '')
+        : '';
+    const name = c.type === 'element' ? (el ? el.title : c.el)
+      : c.type === 'text' ? (String(c.text || '').split('\n')[0] || 'chữ')
+      : (c.src ? base(c.src) : 'chưa chọn source');
+    return `${thumb}<span>${esc(name)} · ${c.dur.toFixed(1)}s</span>`;
+  }, 'remotion', 0, null, h);
+  // Vet sang dau clip cho biet clip co hieu ung vao — cung dau hieu voi b-roll.
+  b.querySelectorAll('[data-k]').forEach(el => {
+    const c = arr[+el.dataset.k];
+    el.classList.toggle('ain', (c.anim_in || 'none') !== 'none');
+    el.classList.add(`rt-${c.type}`);
+  });
+  for (let i = 1; i < n; i++)
+    b.insertAdjacentHTML('beforeend', `<div class="lanesep" style="top:${i * h}px"></div>`);
+  $('nrem').textContent = arr.length + ' clip' + (n > 1 ? ' · ' + n + ' lớp' : '');
 }
 
 function drawBgTrack() {
@@ -2937,7 +2876,7 @@ const grp = lab => `<div class="fgrouphd">${esc(lab)}</div>`;
 // tren Preview), tinh do lech can thiet, roi cong do lech vao NEO x/y. Lam qua
 // do lech nen dung cho ca ba loai clip du moi loai neo mot kieu — the chu neo
 // theo tam o wrap, b-roll neo theo tam anh, canh neo theo tam hop sau crop.
-const ALIGNABLE = new Set(['scene', 'broll', 'text']);
+const ALIGNABLE = new Set(['scene', 'broll', 'text', 'remotion']);
 
 // Hop cua mot clip, tinh bang % cua khung Preview: {l, t, w, h}.
 // null = chua do duoc (anh chua tai xong) — bo qua clip do thay vi doan bua
@@ -3289,137 +3228,112 @@ function drawOvInspector(kind, box) {
 // tren chinh clip o timeline — con cho nay la cho duy nhat con trong de dat
 // hai tab Thuoc tinh / Chuyen canh.
 
-const remInput = (id, label, value, type='text', attrs='') =>
-  `<div class="f-wide"><label>${esc(label)}</label><input id="${id}" type="${type}"
-    value="${esc(value == null ? '' : value)}" ${attrs}></div>`;
 
-function drawRemotionRootInspector(box) {
-  const frames = Math.max(1, +REM.durationInFrames || 1);
-  box.innerHTML = `<div class="insp compact reminsp">
-    ${grp('Composition')}
-    ${remInput('remW', 'Rộng', REM.width, 'number', 'min="1" max="7680" step="1"')}
-    ${remInput('remH', 'Cao', REM.height, 'number', 'min="1" max="7680" step="1"')}
-    ${remInput('remFps', 'FPS', REM.fps, 'number', 'min="1" max="120" step="1"')}
-    ${remInput('remBg', 'Nền CSS', REM.background || 'transparent')}
-    <div class="f-wide fnote">${frames} frame · ${(frames / remotionFps()).toFixed(2)}s · ${
-      remotionArr().length} clip con. Kéo hai đầu clip để đổi timing.</div>
-  </div>`;
-  const upd = () => {
-    REM.width = Math.max(1, Math.min(7680, parseInt($('remW').value, 10) || 1080));
-    REM.height = Math.max(1, Math.min(7680, parseInt($('remH').value, 10) || 1920));
-    REM.fps = Math.max(1, Math.min(120, parseInt($('remFps').value, 10) || 30));
-    REM.background = $('remBg').value.trim() || 'transparent';
-    remotionFitDuration(false); redraw();
-  };
-  ['remW','remH','remFps','remBg'].forEach(id => $(id).onchange = upd);
-  $('sceneacts').innerHTML = `<button class="sm" id="remAddAct" title="Thêm clip con vào Remotion"
-    aria-label="Thêm clip Remotion">${ic('plus')}</button>`;
-  $('remAddAct').onclick = addRemotionClip;
-  alignBar();
-}
-
+// Bang Thuoc tinh cua clip Remotion dung DUNG bo cuc cua b-roll: nhom Co ban
+// (Cỡ - Bo góc - phan rieng theo loai) roi nhom Chuyen dong (Hieu ung vao -
+// Thoi luong). Khac duy nhat: danh sach hieu ung la 14 preset cua Remotion.
+// Khong con o toa do, z-index, opacity, rotate, ID hay "motion frames" — cho
+// dat keo tren khung xem thu, thoi gian keo tren timeline, thu tu chong lop la
+// thu tu lan nhu moi layer khac.
 function drawRemotionInspector(box) {
   const c = remotionArr()[SELI];
-  if (!c) { SELKIND = 'remotion-root'; drawRemotionRootInspector(box); return; }
-  const st = c.style && typeof c.style === 'object' ? c.style : (c.style = {});
+  if (!c) { box.innerHTML = ''; $('sceneacts').innerHTML = ''; alignBar(); return; }
+  const meta = c.type === 'element' ? remEl(c.el) : null;
   // Preset dang dung ma khong con trong danh sach (plan cu, hoac server ha bot)
-  // van phai hien ra, khong thi o chon lang le doi chuyen dong cua clip.
-  const mnames = REM_MOTIONS.includes(c.motion || 'none')
-    ? REM_MOTIONS : [...REM_MOTIONS, c.motion];
-  const motionOpts = mnames.map(x =>
-    `<option value="${esc(x)}" ${x === (c.motion || 'none') ? 'selected' : ''}>${
+  // van phai hien ra, khong thi o chon lang le doi hieu ung cua clip.
+  const names = REM_MOTIONS.includes(c.anim_in || 'none')
+    ? REM_MOTIONS : [...REM_MOTIONS, c.anim_in];
+  const animOpts = names.map(x =>
+    `<option value="${esc(x)}" ${x === (c.anim_in || 'none') ? 'selected' : ''}>${
       esc(REM_MOTION_LBL[x] || x)}</option>`).join('');
-  const styleFields = [
-    ['remX','X', 'x'], ['remY','Y', 'y'], ['remSW','Rộng', 'width'],
-    ['remSH','Cao', 'height'], ['remOp','Opacity', 'opacity'],
-    ['remScale','Scale', 'scale'], ['remRot','Rotate', 'rotate'],
-    ['remZ','Z-index', 'zIndex'], ['remRad','Bo góc', 'borderRadius'],
-  ].map(([id, label, key]) => remInput(id, label, st[key], 'number', 'step="0.01"')).join('');
+
   let specific = '';
-  if (c.type === 'text') specific = `
-    <div class="f-wide"><label>Nội dung</label><textarea id="remText">${esc(c.text || '')}</textarea></div>
-    ${remInput('remColor','Màu chữ',c.color || '#ffffff')}
-    ${remInput('remFont','Font',c.fontFamily || 'Arial, sans-serif')}
-    ${remInput('remFontSize','Cỡ chữ',c.fontSize,'number','min="1" step="1"')}
-    ${remInput('remWeight','Độ đậm',c.fontWeight || 700)}
-    ${remInput('remLine','Giãn dòng',c.lineHeight,'number','min="0.1" step="0.05"')}
-    <div class="f-wide"><label>Căn chữ</label><select id="remAlign">${['left','center','right'].map(x =>
-      `<option value="${x}" ${x === (c.textAlign || 'left') ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
-    ${remInput('remTextBg','Nền chữ',c.backgroundColor || 'transparent')}
-    ${remInput('remPad','Padding',c.padding,'number','min="0" step="1"')}`;
-  else {
-    const fit = c.type === 'audio' ? '' : `<div class="f-wide"><label>Fit</label><select id="remFit">${
-      ['cover','contain','fill'].map(x => `<option value="${x}" ${x === (c.fit || 'cover') ? 'selected' : ''}>${x}</option>`).join('')}</select></div>`;
-    specific = `<div class="f-wide remsrc"><label>Source</label><div><input id="remSrc"
-      value="${esc(c.src || '')}" placeholder="đường dẫn tương đối hoặc tuyệt đối">
-      <button class="sm" id="remPick" title="Chọn file source">${ic('folder')}</button></div></div>${fit}`;
-    if (c.type === 'video' || c.type === 'audio') specific +=
-      remInput('remTrim','Trim trước (frame)',c.trimBefore,'number','min="0" step="1"')
-      + remInput('remVol','Volume',c.volume,'number','min="0" max="4" step="0.05"');
+  if (c.type === 'text') {
+    specific = `<div class="f-wide">
+        <textarea id="remText" placeholder="Nội dung…"
+          aria-label="Nội dung clip Remotion">${esc(c.text || '')}</textarea></div>
+      ${numCtl('type', 'Cỡ chữ', 'remSize', c.fontSize == null ? 90 : c.fontSize,
+               {step: 2, min: 10, max: 400, unit: 'px'})}
+      <div class="fgrp" title="Màu chữ"><span class="fglab">${ic('color')}</span>
+        ${colorField('remColor', String(c.color || '#ffffff').slice(0, 7), false)}</div>`;
+  } else if (c.type === 'element') {
+    specific = `<div class="f-wide fnote">${esc(meta ? meta.title : c.el)}${
+      meta ? ` · ${esc(meta.category)}` : ' · không còn trong thư viện'}</div>
+      <button class="sm wide btnic" id="remSwap"
+        title="Đổi sang element khác">${ic('layers')} Đổi element…</button>`;
+  } else {
+    specific = `<div class="f-wide remsrc"><label>Nguồn</label><div><input id="remSrc"
+        value="${esc(c.src || '')}" placeholder="chọn ảnh / video">
+        <button class="sm" id="remPick" title="Chọn file">${ic('folder')}</button></div></div>
+      <div class="f-wide">${selCtl('crop', 'Cách lấp khung', 'remFit',
+        ['contain', 'cover', 'fill'].map(x =>
+          `<option value="${x}" ${x === (c.fit || 'contain') ? 'selected' : ''}>${
+            {contain: 'vừa khung', cover: 'lấp đầy', fill: 'kéo cho vừa'}[x]}</option>`)
+        .join(''))}</div>`;
   }
-  box.innerHTML = `<div class="insp compact reminsp">
-    ${grp(`${REM_TYPE_LABEL[c.type] || c.type} · ${(+c.from || 0)}f → ${
-      (+c.from || 0) + (+c.durationInFrames || 1)}f`)}
-    ${remInput('remId','ID',c.id || '')}
-    <div class="f-wide"><label>Motion</label><select id="remMotion">${motionOpts}</select></div>
-    ${remInput('remMotionFrames','Motion frames',c.motionFrames,'number','min="1" step="1"')}
+
+  box.innerHTML = `<div class="insp compact brinsp reminsp">
+    ${grp('Cơ bản')}
+    ${numCtl('scale', 'Cỡ — % bề ngang khung', 'remS', c.scale,
+             {step: 5, min: 5, max: 200, unit: '%'})}
+    ${numCtl('radius', 'Bo góc', 'remRad', c.round == null ? 0 : c.round,
+             {step: 5, min: 0, max: 50, unit: '%'})}
     ${specific}
-    ${grp('Style')}${styleFields}
+    ${grp('Chuyển động')}
+    <div class="f-wide">${selCtl('fxin', 'Hiệu ứng vào — thư viện Remotion',
+                                 'remAnim', animOpts)}</div>
+    ${numCtl('clock', 'Thời lượng hiệu ứng vào', 'remAd',
+             (c.adur == null ? 0.5 : c.adur).toFixed(2),
+             {step: 0.1, min: 0.05, max: 5, unit: 's'})}
   </div>`;
 
-  const text = (id, key, obj=c) => { const el = $(id); if (el) el.onchange = () => {
-    obj[key] = el.value; redraw();
-  }; };
-  const num = (id, key, obj=c, min=-Infinity, max=Infinity, integer=false) => {
-    const el = $(id); if (!el) return;
-    el.onchange = () => {
-      if (el.value.trim() === '') delete obj[key];
-      else {
-        let n = Number(el.value); if (!Number.isFinite(n)) return;
-        n = Math.max(min, Math.min(max, integer ? Math.round(n) : n)); obj[key] = n;
-      }
-      redraw();
-    };
+  const upd = () => {
+    c.scale = Math.max(5, Math.min(200, parseFloat($('remS').value) || c.scale));
+    c.round = Math.max(0, Math.min(50, parseFloat($('remRad').value) || 0));
+    c.anim_in = $('remAnim').value;
+    c.adur = Math.max(0.05, Math.min(5, parseFloat($('remAd').value) || 0.5));
+    if (c.type === 'text') {
+      c.text = $('remText').value;
+      c.fontSize = Math.max(10, parseFloat($('remSize').value) || 90);
+    } else if (c.type === 'image' || c.type === 'video') {
+      c.src = $('remSrc').value.trim();
+      c.fit = $('remFit').value;
+    }
+    redraw();
   };
-  text('remId','id'); text('remMotion','motion');
-  num('remMotionFrames','motionFrames',c,1,1e7,true);
-  if (c.type === 'text') {
-    text('remText','text'); text('remColor','color'); text('remFont','fontFamily');
-    text('remWeight','fontWeight'); text('remAlign','textAlign');
-    text('remTextBg','backgroundColor');
-    num('remFontSize','fontSize',c,1); num('remLine','lineHeight',c,.1);
-    num('remPad','padding',c,0);
-  } else {
-    text('remSrc','src'); text('remFit','fit');
-    num('remTrim','trimBefore',c,0,1e9,true); num('remVol','volume',c,0,4);
-    $('remPick').onclick = () => {
-      const kinds = c.type === 'image' ? 'img' : c.type === 'video' ? 'vid' : 'aud';
-      openBrowser({title: `Chọn source Remotion · ${REM_TYPE_LABEL[c.type]}`,
-        kinds, multi: false, start: lastBrowse || cur, onPick: ps => {
-          const p = ps[0] || '';
-          c.src = p.startsWith(cur + '/') ? p.slice(cur.length + 1) : p;
-          closeModal(); redraw();
-        }});
-    };
-  }
-  [['remX','x'],['remY','y'],['remSW','width'],['remSH','height'],
-   ['remOp','opacity'],['remScale','scale'],['remRot','rotate'],
-   ['remZ','zIndex'],['remRad','borderRadius']].forEach(([id,key]) => num(id,key,st));
-  $('sceneacts').innerHTML = `<button class="sm" id="remDup" title="Nhân đôi clip Remotion"
-    aria-label="Nhân đôi clip Remotion">${ic('dup')}</button>`;
-  $('remDup').onclick = () => {
-    const b = JSON.parse(JSON.stringify(c));
-    b.id = `${b.id || b.type}-copy`; b.from = (+c.from || 0) + (+c.durationInFrames || 1);
-    REM.layers.splice(SELI + 1, 0, b); SELI++; remotionFitDuration(false); redraw();
+  ['remS', 'remRad', 'remAnim', 'remAd'].forEach(id => { if ($(id)) $(id).onchange = upd; });
+  ['remText', 'remSize', 'remSrc', 'remFit'].forEach(id => { if ($(id)) $(id).onchange = upd; });
+  // Doi mau KHONG di qua upd(): upd goi redraw() -> dung lai ca hang property
+  // -> popover chon mau bi vut giua chung. Cung bay da ghi o layer Chu.
+  if ($('remColor')) bindColor('remColor', () => {
+    c.color = $('remColor').value;
+    ovSig = ''; redrawKeepInsp();
+  });
+  if ($('remSwap')) $('remSwap').onclick = () => openElementLib(c);
+  if ($('remPick')) $('remPick').onclick = () => {
+    openBrowser({title: `Chọn ${REM_TYPE_LABEL[c.type]} cho clip Remotion`,
+      kinds: c.type === 'image' ? 'img' : 'vid', multi: false,
+      start: lastBrowse || cur, onPick: ps => {
+        const q = ps[0] || '';
+        c.src = q.startsWith(cur + '/') ? q.slice(cur.length + 1) : q;
+        closeModal(); redraw();
+      }});
   };
+  // Cung bo nut voi b-roll va the chu: cat tai thanh trang, nhan doi, chep
+  // thuoc tinh. Xoa van chi nam o dau X tren chinh clip.
+  $('sceneacts').innerHTML =
+    `${cutBtns('ov')}
+     <button class="sm" id="remDup" title="Nhân đôi clip này"
+             aria-label="Nhân đôi clip này">${ic('dup')}</button>
+     ${propBtns('remotion')}`;
+  bindCut('ov');
+  $('remDup').onclick = () => dupOv('remotion');
+  bindProps();
   alignBar();
 }
 
 function drawInspector() {
   const box = $('insp');
-  if (SELKIND === 'remotion-root' && REM) {
-    drawRemotionRootInspector(box); return;
-  }
   if (SELKIND === 'remotion' && REM) {
     drawRemotionInspector(box); return;
   }
@@ -3799,7 +3713,7 @@ function undo() {
   VOICEDB = Number.isFinite(+d.voicedb) ? +d.voicedb : 0;
   // Cho chon khong nam trong ban chup nen co the tro ra ngoai mang vua thu lai
   SEL = Math.min(SEL, Math.max(0, (PLAN || []).length - 1));
-  if (SELKIND === 'broll' || SELKIND === 'text') {
+  if (OV_KINDS.has(SELKIND)) {
     const arr = ovArr(SELKIND);
     if (!arr.length) { SELKIND = 'scene'; SELI = 0; }
     else SELI = Math.min(SELI, arr.length - 1);
@@ -3982,7 +3896,6 @@ function delSel() {
     const a = arrOf(k); if (!a) continue;
     const i = a.indexOf(c); if (i < 0) continue;
     a.splice(i, 1);
-    if (k === 'remotion') remotionFitDuration();
     if (laneKind(a)) laneCompact(a);
     bo++;
   }
@@ -4371,17 +4284,128 @@ function trSetDur(i, v) {
 }
 
 // ------------------------------------------------- tab Thuoc tinh / Chuyen canh
+// Ba tab: Thuoc tinh · Chuyen canh (dang an theo TRTAB) · Element.
+const DECK_TABS = [['prop', 'tabProp', 'paneProp'],
+                   ['trans', 'tabTrans', 'paneTrans'],
+                   ['el', 'tabEl', 'paneEl']];
+
 function deckTab(which) {
-  const trans = TRTAB && which === 'trans';
-  $('tabProp').classList.toggle('on', !trans);
-  $('tabTrans').classList.toggle('on', trans);
-  $('tabProp').setAttribute('aria-selected', String(!trans));
-  $('tabTrans').setAttribute('aria-selected', String(trans));
-  $('paneProp').classList.toggle('off', trans);
-  $('paneTrans').classList.toggle('off', !trans);
+  if (which === 'trans' && !TRTAB) which = 'prop';
+  for (const [name, tab, pane] of DECK_TABS) {
+    const on = name === which;
+    $(tab).classList.toggle('on', on);
+    $(tab).setAttribute('aria-selected', String(on));
+    $(pane).classList.toggle('off', !on);
+  }
+  if (which === 'el') drawElementPane();
   // Co cho CSS: o dien thoai, dang mo tab nay thi moi vach cua track Canh
   // chinh deu bam duoc, khong chi vach cua canh dang chon.
-  document.body.classList.toggle('txtab', trans);
+  document.body.classList.toggle('txtab', which === 'trans');
+}
+
+// ---------------------------------------------------------- thu vien element
+let ELDRAG = null, ELQ = '';
+
+function drawElementPane() {
+  const head = $('elhead'), list = $('ellist');
+  if (!head || !list) return;
+  const q = ELQ.trim().toLowerCase();
+  const hit = REM_ELEMENTS.filter(e => !q
+    || (e.title + ' ' + e.category + ' ' + e.slug).toLowerCase().includes(q));
+  $('elcount').textContent = REM_ELEMENTS.length || '';
+  head.innerHTML = REM_ELEMENTS.length
+    ? `<input id="elq" class="txq" placeholder="Tìm element…" value="${esc(ELQ)}"
+              aria-label="Tìm element">
+       <div class="fnote">Kéo một ô xuống track Remotion, hoặc bấm để thêm tại thanh trắng.</div>`
+    : `<div class="fnote">Chưa có element nào. Chạy <code>npm run elements:sync</code>
+         trong <code>remotion-v2/</code> để tải thư viện về.</div>`;
+  if ($('elq')) {
+    $('elq').oninput = () => { ELQ = $('elq').value; drawElementPane(); };
+    $('elq').onkeydown = e => e.stopPropagation();
+  }
+  // Nhom theo danh muc, giu dung thu tu cua thu vien.
+  const groups = [];
+  for (const e of hit) {
+    const g = groups.find(x => x.name === e.category);
+    (g || groups[groups.push({name: e.category, items: []}) - 1]).items.push(e);
+  }
+  list.innerHTML = groups.map(g =>
+    `<div class="txgrp">${esc(g.name)}</div>
+     <div class="elgrid">${g.items.map(e =>
+      `<button class="eltile" draggable="true" data-el="${esc(e.slug)}"
+               title="${esc(e.title)} — ${esc(e.slug)}">
+         ${e.poster ? `<img src="${esc(e.poster)}" draggable="false" alt="">` : ''}
+         <span>${esc(e.title)}</span></button>`).join('')}</div>`).join('')
+    || (REM_ELEMENTS.length ? '<div class="fnote">Không có element nào khớp.</div>' : '');
+
+  list.querySelectorAll('[data-el]').forEach(el => {
+    const slug = el.dataset.el;
+    // Bam = them tai thanh trang. Day cung la duong duy nhat tren dien thoai —
+    // cham mot ngon khong sinh ra keo tha HTML5, dung bai hoc cua Chuyen canh.
+    el.onclick = () => addElementClip(slug);
+    el.ondragstart = e => {
+      ELDRAG = slug;
+      document.body.classList.add('eldrag');
+      try {
+        e.dataTransfer.effectAllowed = 'copy';
+        e.dataTransfer.setData('text/x-remotion-element', slug);
+      } catch (_) {}
+    };
+    el.ondragend = () => elDragEnd();
+  });
+}
+
+function elDragEnd() {
+  ELDRAG = null;
+  document.body.classList.remove('eldrag');
+  document.querySelectorAll('.trk.rem.eldrop').forEach(x => x.classList.remove('eldrop'));
+  dragTag(null);
+}
+
+// Do dai mac dinh cua clip = dung do dai tac gia element khai, chu khong phai
+// mot con so tron: nhieu element ke mot cau chuyen co mo dau va ket, cat ngan
+// la mat doan ket.
+const elemDur = meta => meta && meta.durationInFrames && meta.fps
+  ? Math.round(meta.durationInFrames / meta.fps * 10) / 10 : 3;
+
+function addElementClip(slug, at=null, lane=null) {
+  const meta = remEl(slug);
+  if (!meta) { toast('Không còn element này trong thư viện'); return; }
+  const extra = {el: slug, dur: elemDur(meta)};
+  if (at != null) extra.at = Math.max(0, Math.round(at * 100) / 100);
+  if (lane != null) extra.lane = Math.max(0, lane);
+  addRemotionClip(remotionClip('element', extra));
+}
+
+function elDragOver(e) {
+  const trk = trkAt(e.clientX, e.clientY);
+  const ok = trk && trk.classList.contains('rem') && !trk.classList.contains('laylock');
+  document.querySelectorAll('.trk.rem.eldrop').forEach(x => x.classList.remove('eldrop'));
+  if (ok) trk.classList.add('eldrop');
+  const meta = remEl(ELDRAG);
+  dragTag(ok ? `${meta ? meta.title : ELDRAG} · ${elemDur(meta).toFixed(1)}s`
+             : 'Thả vào track Remotion', ok ? 'layers' : 'lock');
+  // dragover khong bao gio ban mousemove nen the nhan phai tu di theo.
+  const dt = $('dragtag');
+  dt.style.left = (e.clientX + 14) + 'px';
+  dt.style.top = (e.clientY + 16) + 'px';
+}
+
+function elDoDrop(e) {
+  const slug = ELDRAG, trk = trkAt(e.clientX, e.clientY);
+  elDragEnd();
+  if (!slug) return;
+  if (!trk || !trk.classList.contains('rem')) {
+    toast('Element chỉ thả được vào track Remotion'); return;
+  }
+  if (layLock('remotion')) { toast('Layer Remotion đang khoá'); return; }
+  const body = trk.querySelector('.body');
+  const r = body.getBoundingClientRect();
+  const at = Math.max(0, (e.clientX - r.left + body.parentElement.scrollLeft * 0) / PXS);
+  const n = Math.max(1, laneCount(remotionArr()));
+  const laneH = r.height / n;
+  const lane = Math.max(0, Math.min(n, Math.floor((e.clientY - r.top) / Math.max(1, laneH))));
+  addElementClip(slug, at, lane);
 }
 
 function drawTransPane() {
@@ -8276,10 +8300,12 @@ function remPreviewURL(src) {
   return fileURL(p.startsWith('/') ? p : cur + '/' + p);
 }
 
+// Frame trong clip tai giay t, hoac null neu t nam ngoai clip. Clip dung
+// at/dur giay nhu moi layer khac; frame chi la don vi ben trong Remotion.
 function remClipFrame(c, t) {
-  const f = Math.floor(Math.max(0, t) * remotionFps())
-          - Math.max(0, Math.round(+c.from || 0));
-  return f >= 0 && f < Math.max(1, Math.round(+c.durationInFrames || 1)) ? f : null;
+  const at = +c.at || 0, dur = Math.max(0.05, +c.dur || 0);
+  if (t < at || t >= at + dur) return null;
+  return Math.floor((t - at) * remotionFps());
 }
 
 // Bang duong cong spring cua Remotion, LAY TU CHINH `spring()` cua no chu
@@ -8310,9 +8336,11 @@ function remSpring(damping, u) {
 // ben kia quyet dinh video xuat ra, ben nay quyet dinh khung xem thu. Sua mot
 // preset thi sua ca hai, roi chay `npm test` trong remotion-v2 — bai kiem
 // preview-parity boc thang ham nay ra khoi app.js va so tung frame.
-function remMotionAt(c, frame) {
-  const dur = Math.max(1, Math.round(+c.durationInFrames || 1));
-  const span = Math.max(1, Math.min(Math.round(+c.motionFrames || 15), dur));
+// Cung chu ky voi motionStyle(motion, frame, durationInFrames, motionFrames)
+// ben motion.ts de bai kiem parity goi duoc ca hai voi y het doi so.
+function remMotionAt(motion, frame, durationInFrames, motionFrames) {
+  const dur = Math.max(1, Math.round(+durationInFrames || 1));
+  const span = Math.max(1, Math.min(Math.round(+motionFrames || 15), dur));
   const raw = Math.max(0, Math.min(1, frame / span));
   const p = 1 - Math.pow(1 - raw, 3);       // Easing.out(Easing.cubic)
   const fade = Math.max(0, Math.min(1, frame / (span * 0.6)));
@@ -8323,7 +8351,7 @@ function remMotionAt(c, frame) {
   // (`scale(1.2, 1.2)`). Hai ben in giong het nhau thi bai kiem parity so
   // duoc thang chuoi, khong phai chuan hoa truoc — bot mot cho de sai.
   const sc = v => `scale(${v}, ${v})`;
-  switch (c.motion || 'none') {
+  switch (motion || 'none') {
     case 'fade':        return {opacity: p, transform: ''};
     case 'slide-up':    return {opacity: p, transform: `translateY(${rest * S}px)`};
     case 'slide-down':  return {opacity: p, transform: `translateY(${-rest * S}px)`};
@@ -8368,11 +8396,20 @@ function buildRemotionEls(host) {
   remPreviewHost = host; remPreviewSig = sig;
   host.innerHTML = ''; remPreviewEls = [];
   for (const c of remotionArr()) {
-    if (c.type === 'audio') continue;
     const el = document.createElement('div');
     el.className = `rempvitem rempv-${c.type}`;
     el._clip = c;
-    if (c.type === 'text') {
+    // Ban dung khong chay duoc React, nen element hien bang ANH XEM TRUOC cua
+    // chinh no. Cho dat, co, nhip, hieu ung thi van tinh that — chi phan ruot
+    // cua element la mot khung dung yen.
+    if (c.type === 'element') {
+      const meta = remEl(c.el);
+      const media = document.createElement('img');
+      media.className = 'rempvmedia';
+      media.draggable = false;
+      if (meta && meta.poster) media.src = meta.poster;
+      el._media = media; el.appendChild(media);
+    } else if (c.type === 'text') {
       el.textContent = String(c.text || '');
     } else if (c.type === 'image' || c.type === 'video') {
       const media = document.createElement(c.type === 'video' ? 'video' : 'img');
@@ -8384,6 +8421,11 @@ function buildRemotionEls(host) {
       }
       el._media = media; el.appendChild(media);
     }
+    // Giong the b-roll: chi the DANG CHON moi nhan chuot, nen no khong cuop
+    // cu bam cua lop phu khac. Class 'sel' do paintOvEdit dat.
+    el.onmousedown = ev => { if (el.classList.contains('sel')) ovDrag(ev, 'move'); };
+    const loaded = () => { el._bb = undefined; paintOvEdit(); };
+    if (el._media) el._media.onload = loaded;
     host.appendChild(el); remPreviewEls.push(el);
   }
 }
@@ -8495,7 +8537,8 @@ function buildOverlayEls() {
 // the CHU: khung chon, hop alpha va moi phep can le deu do tren vung chu, khong
 // phai tren tam gradient phu kin khung (no luon la ca khung, do ra vo nghia).
 const ovElOf = c => ovEls.find(x => x._clip === c
-                                 && (!x._part || x._part === 'text')) || null;
+                                 && (!x._part || x._part === 'text'))
+                 || remPreviewEls.find(x => x._clip === c) || null;
 
 function paintOverlays(t) {
   for (const el of ovEls) {
@@ -8543,9 +8586,10 @@ function paintRemotion(t) {
   const host = $('pvrem');
   if (!host) return;
   const arr = remotionArr(), fps = remotionFps();
-  const frame = Math.floor(Math.max(0, t) * fps);
-  const rootDur = Math.max(1, Math.round(+(REM && REM.durationInFrames) || 1));
-  const rootOn = !!REM && arr.length > 0 && !layOff('remotion') && frame < rootDur;
+  // Khong con "do dai container" rieng: clip nao dang chay thi layer con song,
+  // dung nhu b-roll va the chu.
+  const rootOn = !!REM && arr.length > 0 && !layOff('remotion')
+                 && arr.some(c => remClipFrame(c, t) != null);
   if (!rootOn) {
     host.style.display = 'none'; stopRemotionPreview(); return;
   }
@@ -8566,19 +8610,21 @@ function paintRemotion(t) {
       continue;
     }
     el.style.display = 'block';
-    const st = c.style && typeof c.style === 'object' ? c.style : {};
+    // Dat bang % khung y het b-roll: x/y la TAM, scale la be ngang. Nho vay
+    // khung chon, keo, phong, can le dung chung code voi hai layer kia.
     const num = (v, d) => Number.isFinite(+v) ? +v : d;
-    el.style.left = `${num(st.x, 0) / rw * 100}%`;
-    el.style.top = `${num(st.y, 0) / rh * 100}%`;
-    el.style.width = st.width == null ? '100%' : `${num(st.width, rw) / rw * 100}%`;
-    el.style.height = st.height == null
-      ? (c.type === 'text' ? 'auto' : '100%') : `${num(st.height, rh) / rh * 100}%`;
-    const radius = Math.max(0, num(st.borderRadius, 0)) * scale;
-    el.style.borderRadius = radius + 'px';
+    el.style.left = `${num(c.x, 50)}%`;
+    el.style.top = `${num(c.y, 50)}%`;
+    el.style.width = `${num(c.scale, 60)}%`;
+    el.style.height = 'auto';
+    const radius = Math.max(0, Math.min(50, num(c.round, 0)));
+    el.style.borderRadius = radius + '%';
     el.style.overflow = radius ? 'hidden' : 'visible';
-    el.style.zIndex = String(Math.round(num(st.zIndex, 0)));
+    el.style.zIndex = String(arr.indexOf(c));
 
-    const mot = remMotionAt(c, local);
+    const mot = remMotionAt(c.anim_in, local,
+      Math.max(1, Math.round((+c.dur || 1) * fps)),
+      Math.max(1, Math.round((+c.adur || .5) * fps)));
     // Moi do dai TINH BANG PIXEL trong transform deu la pixel cua khung
     // composition (1080x1920), phai quy ve pixel cua khung xem thu. Ke ca
     // `perspective`: de nguyen 1200px tren mot the rong ~310px thi cu lat
@@ -8594,10 +8640,11 @@ function paintRemotion(t) {
       ? mot.filter.replace(/blur\(([-0-9.]+)px\)/g,
           (_, n) => `blur(${(+n * scale).toFixed(3)}px)`)
       : '';
-    const baseScale = num(st.scale, 1), rotate = num(st.rotate, 0);
-    el.style.transform = [motionTf, baseScale === 1 ? '' : `scale(${baseScale})`,
-      rotate === 0 ? '' : `rotate(${rotate}deg)`].filter(Boolean).join(' ') || 'none';
-    el.style.opacity = String(mot.opacity * num(st.opacity, 1));
+    // Hop neo theo TAM (giong b-roll), nen phai dua goc tren-trai ve tam
+    // truoc moi phep khac — dung thu tu ma ManifestComposition dang dung.
+    el.style.transform = ['translate(-50%, -50%)', motionTf]
+      .filter(Boolean).join(' ');
+    el.style.opacity = String(mot.opacity);
 
     if (c.type === 'text') {
       el.style.color = c.color || '#ffffff';
@@ -8643,7 +8690,7 @@ function ovSelEl() {
     el._clip = PLAN[SEL]; el._scene = true;
     return el;
   }
-  if (SELKIND !== 'broll' && SELKIND !== 'text') return null;
+  if (!OV_KINDS.has(SELKIND)) return null;
   const c = ovArr(SELKIND)[SELI];
   if (!c || !ovAt(c, PVT)) return null;
   return ovElOf(c);
@@ -8681,6 +8728,9 @@ function paintOvEdit() {
   $('pvzoom').classList.toggle('scene-edit', !!el && !!el._scene);
   let ui = box.querySelector('.ovbox'), pin = box.querySelector('.ovpin');
   for (const x of ovEls) x.classList.toggle('sel', x === el);
+  // The cua layer Remotion nam o host rieng nhung cung luat: chi the DANG
+  // CHON moi nhan chuot, nen no khong cuop cu bam cua lop phu khac.
+  for (const x of remPreviewEls) x.classList.toggle('sel', x === el);
   if (!el) {
     if (ui) ui.remove();
     if (pin) pin.remove();
@@ -8854,6 +8904,13 @@ function ovDrag(e, mode) {
 // Trong lúc kéo chỉ sửa style của the dang co, KHONG redraw ca ban dung: redraw
 // dung lai toan bo track va tai lai anh, keo se giat.
 function syncOvEl(c) {
+  // The cua layer Remotion nam o mot host khac (#pvrem) nhung dung cung he %,
+  // nen keo/phong tren khung xem thu di chung mot duong voi b-roll.
+  for (const el of remPreviewEls) {
+    if (el._clip !== c) continue;
+    el.style.left = c.x + '%'; el.style.top = c.y + '%';
+    el.style.width = c.scale + '%';
+  }
   for (const el of ovEls) {
     if (el._clip !== c) continue;
     el.style.left = c.x + '%'; el.style.top = c.y + '%';
@@ -10209,6 +10266,8 @@ api('/api/init').then(d => {
     REM_MOTIONS = d.remotion.motions;
     REM_MOTION_LBL = d.remotion.motion_lbl || {};
   }
+  REM_ELEMENTS = (d.remotion && d.remotion.elements) || [];
+  drawElementPane();
   TRC = d.trans || null;
   drawTransPane();
   YTDLP = !!d.ytdlp;
@@ -10505,6 +10564,8 @@ function initDrop() {
     // duong tai file ben duoi — thoat ngay o day, khong thi track nao dang o
     // duoi con tro cung sang len va nhan lai bao "tha vao layer".
     if (TRDRAG) { trDragOver(e); return; }
+    // Keo mot element tu thu vien: dich la track Remotion, khong phai mot file.
+    if (ELDRAG) { elDragOver(e); return; }
     // Keo mot o tu kho source: khong phai file tu Finder, va dich la MOT CLIP
     // chu khong phai ca mot layer — nen no co bo nhan / bo lam sang rieng.
     if (SRCDRAG) { srcDragOver(e); return; }
@@ -10529,12 +10590,15 @@ function initDrop() {
       document.querySelectorAll('#t-src .grip.txhot').forEach(x =>
         x.classList.remove('txhot'));
     }
+    if (ELDRAG) document.querySelectorAll('.trk.rem.eldrop').forEach(x =>
+      x.classList.remove('eldrop'));
     if (SRCDRAG) swapHot(null);
     dropHint(null); dragTag(null);
   });
   deck.addEventListener('drop', async e => {
     e.preventDefault();
     if (TRDRAG) { trDoDrop(e); return; }
+    if (ELDRAG) { elDoDrop(e); return; }
     if (SRCDRAG) { await srcDoDrop(e); return; }
     dropHint(null); dragTag(null);
     if (!cur) { toast('Chọn một thư mục trước đã'); return; }
@@ -10598,13 +10662,12 @@ initDrop();
 initSourceBox();
 $('tabProp').onclick = () => deckTab('prop');
 $('tabTrans').onclick = () => { deckTab('trans'); drawTransPane(); };
-// Tab dang an: giau ca nut lan pane, va bo luon hang tab (con moi mot nut thi
-// no chi la mot cai nhan gia). Bang Thuoc tinh ve lai dung nhu truoc khi co
-// tinh nang nay.
+$('tabEl').onclick = () => deckTab('el');
+// Tab Chuyen canh dang an: giau ca nut lan pane. Hang tab chi tro thanh mot
+// dong tieu de khi CON DUNG MOT nut — gio van con Element nen giu nguyen tab.
 if (!TRTAB) {
   $('tabTrans').style.display = 'none';
   $('paneTrans').style.display = 'none';
-  document.querySelector('.sidehead.ptabs').classList.add('onetab');
   deckTab('prop');
 }
 

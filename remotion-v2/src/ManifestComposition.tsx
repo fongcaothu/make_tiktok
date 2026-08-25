@@ -1,7 +1,6 @@
 import React from 'react';
 import {
   AbsoluteFill,
-  Audio,
   Img,
   OffthreadVideo,
   Sequence,
@@ -9,6 +8,7 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
+import {ELEMENTS} from './elements/registry.gen';
 import {motionStyle} from './motion';
 import type {ManifestLayer, RenderManifest} from './types';
 
@@ -19,14 +19,16 @@ const visualBox = (layer: ManifestLayer): React.CSSProperties => {
     left: style.x ?? 0,
     top: style.y ?? 0,
     width: style.width ?? '100%',
-    height: style.height ?? '100%',
+    // Bo trong chieu cao = tu cao theo noi dung. Chi co nghia voi hop neo theo
+    // tam; hop kieu cu van phai phu kin khung nhu truoc.
+    height: style.height ?? (layer.centered ? 'auto' : '100%'),
     borderRadius: style.borderRadius ?? 0,
     overflow: style.borderRadius ? 'hidden' : undefined,
     zIndex: style.zIndex ?? 0,
   };
 };
 
-const VisualLayer: React.FC<{layer: Exclude<ManifestLayer, {type: 'audio'}>}> = ({
+const VisualLayer: React.FC<{layer: ManifestLayer}> = ({
   layer,
 }) => {
   const frame = useCurrentFrame();
@@ -43,6 +45,9 @@ const VisualLayer: React.FC<{layer: Exclude<ManifestLayer, {type: 'audio'}>}> = 
   const baseScale = layer.style?.scale ?? 1;
   const rotate = layer.style?.rotate ?? 0;
   const transform = [
+    // Hop neo theo tam: dua goc tren-trai ve dung tam TRUOC moi phep khac.
+    // transformOrigin van la center nen scale/rotate cua motion khong doi.
+    layer.centered ? 'translate(-50%, -50%)' : '',
     animated.transform === 'none' ? '' : animated.transform,
     baseScale === 1 ? '' : `scale(${baseScale})`,
     rotate === 0 ? '' : `rotate(${rotate}deg)`,
@@ -75,6 +80,32 @@ const VisualLayer: React.FC<{layer: Exclude<ManifestLayer, {type: 'audio'}>}> = 
         }}
       >
         {layer.text}
+      </div>
+    );
+  }
+
+  if (layer.type === 'element') {
+    const found = ELEMENTS.find((e) => e.slug === layer.el);
+    if (!found) return null;
+    const Element = found.component;
+    // Element ve o kich thuoc GOC cua no roi thu phong cho vua be ngang hop.
+    // Lam nguoc lai (ep element vao mot hop la) thi bo cuc ben trong no vo:
+    // co chu, khoang cach, ban kinh bo goc deu tinh theo pixel that.
+    const box = layer.style?.width;
+    const k = typeof box === 'number' ? box / found.width : 1;
+    return (
+      <div style={{...common, height: found.height * k}}>
+        <div style={{
+          position: 'absolute',
+          left: 0,
+          top: 0,
+          width: found.width,
+          height: found.height,
+          transform: `scale(${k})`,
+          transformOrigin: 'top left',
+        }}>
+          <Element />
+        </div>
       </div>
     );
   }
@@ -113,15 +144,7 @@ export const ManifestComposition: React.FC<RenderManifest> = ({
           durationInFrames={layer.durationInFrames}
           name={layer.id ?? `${layer.type} ${index + 1}`}
         >
-          {layer.type === 'audio' ? (
-            <Audio
-              src={staticFile(layer.src)}
-              trimBefore={layer.trimBefore ?? 0}
-              volume={layer.volume ?? 1}
-            />
-          ) : (
-            <VisualLayer layer={layer} />
-          )}
+          <VisualLayer layer={layer} />
         </Sequence>
       ))}
     </AbsoluteFill>

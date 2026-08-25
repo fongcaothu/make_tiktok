@@ -49,9 +49,16 @@ const tree = async () => {
 // khung 1920x1080 thi no nam lot thom giua khung den.
 const parseDefinitions = (src) => {
   const imports = new Map();      // 'category/slug' -> {component, file}
+  // Dong import co the tra dai nhieu dong va mang theo ca thu khac ngoai
+  // component (upstream vua doi dung kieu do voi product-collection). Lay
+  // binding dau tien viet hoa chu cai dau — do la component.
   for (const m of src.matchAll(
-    /import\s*\{(\w+)\}\s*from\s*'[^']*\/elements\/([^']+)\/([^'/]+)';/g)) {
-    imports.set(m[2], {component: m[1], file: m[3]});
+    /import\s*\{([^}]*)\}\s*from\s*'[^']*\/elements\/([^']+)\/([^'/]+)';/g)) {
+    const component = m[1].split(',')
+      .map((x) => x.trim())
+      .find((x) => /^[A-Z]\w*$/.test(x));
+    if (!component) continue;
+    imports.set(m[2], {component, file: m[3]});
   }
 
   const defs = [];
@@ -74,6 +81,10 @@ const parseDefinitions = (src) => {
     const depBlock = body.match(/dependencies: \[([\s\S]*?)\]/);
     const deps = depBlock
       ? [...depBlock[1].matchAll(/name: '([^']+)'/g)].map((d) => d[1]) : [];
+    // Anh/clip xem truoc do remotion.media phuc vu. Ban dung khong chay duoc
+    // React nen no lay tam anh nay lam mat cua element trong thu vien va trong
+    // khung xem thu — vi tri, co, nhip thi van tinh that.
+    const poster = (body.match(/posterUrl:\s*\n?\s*'([^']+)'/) || [])[1] || null;
     const imp = imports.get(slug);
     if (!imp) throw new Error(`${slug}: khong thay dong import tuong ung`);
     defs.push({
@@ -86,6 +97,7 @@ const parseDefinitions = (src) => {
       durationInFrames: num('durationInFrames') ?? 150,
       installationMode: str('installationMode'),
       dependencies: deps,
+      poster,
     });
   }
   return defs;
@@ -157,6 +169,19 @@ ${files.map(({def}) => `  {slug: '${def.slug}', title: ${
     writeFileSync(dest, code);
   }
   writeFileSync(join(OUT, 'registry.gen.ts'), registry);
+  // Ban muc luc cho PHIA KIA: webui.py doc file nay de kiem slug gui len va de
+  // do thu vien element ra ban dung. Dung JSON chu dung bat Python doc TS.
+  writeFileSync(join(OUT, 'elements.json'), JSON.stringify(
+    files.map(({def}) => ({
+      slug: def.slug,
+      title: titleCase(def.slug),
+      category: def.slug.split('/')[0],
+      width: def.width,
+      height: def.height,
+      fps: def.fps,
+      durationInFrames: def.durationInFrames,
+      poster: def.poster,
+    })), null, 1) + '\n');
 
   console.log(`Da lay ${files.length} element vao src/elements/`);
   console.log(`Phu thuoc can co: ${deps.join(' ')}`);

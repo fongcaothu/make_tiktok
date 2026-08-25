@@ -62,7 +62,9 @@ MISSING = object()       # phan biet "khong gui truong" voi "gui null de xoa"
 # Remotion la engine TUY CHON. Tuyet doi khong import bridge o day: V1 phai
 # khoi dong nhu cu va chi danh thuc Node/Remotion sau khi nguoi dung bam khoi
 # tao layer Remotion trong workspace.
-REMOTION_TYPES = {"image", "video", "audio", "text"}
+# Bo "audio": giong doc va nhac da co track rieng, them mot duong tieng thu ba
+# chi lam nguoi dung phai nho no nam o dau.
+REMOTION_TYPES = {"image", "video", "text", "element"}
 # Preset chuyen dong cua clip Remotion. Ban khai GOC la union `MotionName` trong
 # remotion-v2/src/types.ts — day chi la ban sao de kiem manifest gui len va de
 # do danh sach cho o chon tren ban dung. Hai ben lech nhau thi
@@ -4720,8 +4722,45 @@ def load_plan(folder):
     return auto_plan(folder)
 
 
+ELEMENTS_JSON = REPO_ROOT / "remotion-v2" / "src" / "elements" / "elements.json"
+ELEMENTS_CACHE = {}
+
+
+def remotion_elements():
+    """Muc luc bo Remotion Elements, do scripts/sync-elements.mjs sinh ra.
+
+    Doc thang file JSON chu khong chep tay danh sach: dong bo lai upstream la
+    ban dung thay element moi ngay, khong phai sua hai cho.
+    """
+    try:
+        st = ELEMENTS_JSON.stat()
+    except OSError:
+        return []
+    key = (st.st_mtime_ns, st.st_size)
+    if ELEMENTS_CACHE.get("key") != key:
+        try:
+            data = json.loads(ELEMENTS_JSON.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = []
+        ELEMENTS_CACHE["key"] = key
+        ELEMENTS_CACHE["data"] = data if isinstance(data, list) else []
+    return ELEMENTS_CACHE["data"]
+
+
+def element_by_slug(slug):
+    for el in remotion_elements():
+        if el.get("slug") == slug:
+            return el
+    return None
+
+
 def normalize_remotion(raw):
     """Chuan hoa container Remotion nhung giu nguyen moi thuoc tinh clip.
+
+    Clip Remotion dung DUNG bo truong cua cac layer khac tren ban dung —
+    `at`/`dur` tinh bang giay, `x`/`y`/`scale`/`round` tinh bang % khung,
+    `lane`, `anim_in`, `adur` — chu khong phai frame va pixel cua manifest.
+    Phep quy doi nam o remotion_manifest(), tuc chi mot cho.
 
     Workspace duoc phep luu clip dang soan do (vi du image chua chon src).
     Duong render se kiem file bat buoc sau; autosave khong duoc lam mat ban
@@ -4743,6 +4782,17 @@ def normalize_remotion(raw):
             raise ValueError(f"Remotion {name} khong hop le")
         return n
 
+    def num(value, default, lo, hi):
+        if isinstance(value, bool):
+            return default
+        try:
+            n = float(value)
+        except (TypeError, ValueError):
+            return default
+        if n != n or n in (float("inf"), float("-inf")):
+            return default
+        return max(lo, min(hi, n))
+
     doc = dict(raw)
     doc["initialized"] = True
     doc["width"] = pos_int(raw.get("width"), 1080, "width", 7680)
@@ -4754,7 +4804,9 @@ def normalize_remotion(raw):
         layers = []
     if not isinstance(layers, list) or len(layers) > 500:
         raise ValueError("Remotion layers khong hop le")
-    clean, end = [], 1
+
+    fps = doc["fps"]
+    clean = []
     for i, item in enumerate(layers):
         if not isinstance(item, dict):
             raise ValueError(f"Remotion clip {i + 1} khong hop le")
@@ -4765,54 +4817,99 @@ def normalize_remotion(raw):
             clip = json.loads(json.dumps(item, ensure_ascii=False))
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Remotion clip {i + 1} khong phai JSON") from exc
+
         kind = str(clip.get("type") or "")
+        # Layer tieng cua Remotion da bo: giong doc va nhac da co track rieng,
+        # de them mot duong tieng thu ba chi lam nguoi dung phai nho no o dau.
+        if kind == "audio":
+            continue
         if kind not in REMOTION_TYPES:
             raise ValueError(f"Remotion clip {i + 1}: type khong hop le")
-        try:
-            at = int(clip.get("from", 0))
-            dur = int(clip.get("durationInFrames", 1))
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"Remotion clip {i + 1}: timing khong hop le") from exc
-        if at < 0 or dur <= 0:
-            raise ValueError(f"Remotion clip {i + 1}: timing khong hop le")
-        clip["from"], clip["durationInFrames"] = at, dur
-        if clip.get("motion") not in (None, "", *REMOTION_MOTIONS):
-            raise ValueError(f"Remotion clip {i + 1}: motion khong hop le")
+
+        # Plan cu dung frame + hop pixel. Doi mot lan tai day roi khong bao gio
+        # phai nghi toi nua; thieu buoc nay thi mo lai project cu la moi clip
+        # nhay ve giay 0 voi do dai 0.
+        if "at" not in clip and "from" in clip:
+            style = clip.get("style") if isinstance(clip.get("style"), dict) else {}
+            clip["at"] = num(clip.get("from"), 0, 0, 1e6) / fps
+            clip["dur"] = max(0.05, num(clip.get("durationInFrames"), fps, 1, 1e7) / fps)
+            # Hop cu neo goc TREN-TRAI, hop moi neo TAM: phai cong nua kich
+            # thuoc vao, khong thi moi clip cu nhay len goc trai tren.
+            ow = num(style.get("width"), doc["width"], 1, 1e6)
+            oh = num(style.get("height"), 0, 0, 1e6)
+            clip["x"] = (num(style.get("x"), 0, -1e6, 1e6) + ow / 2) \
+                / doc["width"] * 100
+            clip["y"] = (num(style.get("y"), 0, -1e6, 1e6) + oh / 2) \
+                / doc["height"] * 100
+            clip["scale"] = ow / doc["width"] * 100
+            clip["anim_in"] = clip.get("motion") or "none"
+            clip["adur"] = max(0.05, num(clip.get("motionFrames"), 15, 1, 1e6) / fps)
+            for dead in ("from", "durationInFrames", "motion", "motionFrames",
+                         "style", "trimBefore", "volume"):
+                clip.pop(dead, None)
+
+        clip["at"] = round(num(clip.get("at"), 0, 0, 24 * 3600), 3)
+        clip["dur"] = round(num(clip.get("dur"), 3, 0.05, 24 * 3600), 3)
+        clip["lane"] = int(num(clip.get("lane"), 0, 0, 50))
+        clip["x"] = round(num(clip.get("x"), 50, -200, 300), 3)
+        clip["y"] = round(num(clip.get("y"), 50, -200, 300), 3)
+        clip["scale"] = round(num(clip.get("scale"), 60, 1, 400), 3)
+        clip["round"] = round(num(clip.get("round"), 0, 0, 50), 3)
+        clip["adur"] = round(num(clip.get("adur"), 0.5, 0.05, 10), 3)
+        anim = clip.get("anim_in") or "none"
+        if anim not in REMOTION_MOTIONS:
+            raise ValueError(f"Remotion clip {i + 1}: hieu ung khong hop le")
+        clip["anim_in"] = anim
+        if kind == "element" and not str(clip.get("el") or "").strip():
+            raise ValueError(f"Remotion clip {i + 1}: thieu element")
         clean.append(clip)
-        end = max(end, at + dur)
+
+    # Thu tu mang CHINH LA thu tu chong lop, dung nep cua b-roll va the chu.
+    clean.sort(key=lambda c: (c["lane"], c["at"]))
     doc["layers"] = clean
-    doc["durationInFrames"] = max(
-        end, pos_int(raw.get("durationInFrames"), end,
-                     "durationInFrames", 24 * 60 * 60 * 120))
+    doc.pop("durationInFrames", None)     # do dai suy tu clip, khong luu rieng
     return doc
 
 
 def remotion_default(total=5.0):
-    frames = max(1, int(round(max(0.1, float(total or 5.0)) * 30)))
     return normalize_remotion({
         "initialized": True,
         "width": 1080,
         "height": 1920,
         "fps": 30,
-        "durationInFrames": frames,
         "background": "transparent",
         "layers": [],
     })
 
 
 def remotion_manifest(folder, raw):
-    """Manifest render; asset tuong doi duoc neo vao folder project."""
+    """Manifest render: quy % + giay cua ban dung ra pixel + frame cua engine.
+
+    Day la cho DUY NHAT biet ca hai he don vi. Ban dung khong bao giờ thay
+    frame, con engine khong bao gio thay %.
+    """
     doc = normalize_remotion(raw)
     if not doc or not doc["layers"]:
         return None
-    out = dict(doc)
-    out.pop("initialized", None)
-    layers = []
+    fps, W, H = doc["fps"], doc["width"], doc["height"]
+    out = {k: doc[k] for k in ("width", "height", "fps", "background")}
+    layers, end = [], 1
+
     for i, item in enumerate(doc["layers"]):
         clip = dict(item)
-        if clip["type"] == "text":
+        kind = clip["type"]
+        w = W * clip["scale"] / 100
+        h = None                          # None = tu cao theo noi dung
+
+        if kind == "text":
             if not isinstance(clip.get("text"), str):
                 raise ValueError(f"Remotion clip {i + 1}: thieu text")
+        elif kind == "element":
+            el = element_by_slug(clip["el"])
+            if not el:
+                raise ValueError(
+                    f"Remotion clip {i + 1}: khong co element '{clip['el']}'")
+            h = w * (el["height"] or 1) / (el["width"] or 1)
         else:
             src = str(clip.get("src") or "").strip()
             if not src:
@@ -4824,14 +4921,44 @@ def remotion_manifest(folder, raw):
             if not p.is_file():
                 raise ValueError(f"Remotion clip {i + 1}: khong thay {src}")
             clip["src"] = str(p)
+            # Hop phai dung ti le anh that, khong thi anh bi ep meo — dung
+            # nguon so do ma b-roll dang dung.
+            try:
+                iw, ih = ENGINE.dims_of(p)
+            except Exception:
+                iw = ih = 0
+            h = w * ih / iw if iw and ih else w
+
+        frm = int(round(clip["at"] * fps))
+        dur = max(1, int(round(clip["dur"] * fps)))
+        side = min(w, h) if h else w
+        style = {
+            "x": round(W * clip["x"] / 100, 2),
+            "y": round(H * clip["y"] / 100, 2),
+            "width": round(w, 2),
+            "borderRadius": round(clip["round"] / 100 * side, 2),
+            "zIndex": i,
+        }
+        if h:
+            style["height"] = round(h, 2)
+        for dead in ("at", "dur", "lane", "x", "y", "scale", "round",
+                     "anim_in", "adur"):
+            clip.pop(dead, None)
+        clip.update({
+            "from": frm,
+            "durationInFrames": dur,
+            "motion": item["anim_in"],
+            "motionFrames": max(1, int(round(item["adur"] * fps))),
+            "centered": True,
+            "style": style,
+        })
         layers.append(clip)
+        end = max(end, frm + dur)
+
     out["layers"] = layers
-    # Composite Remotion co nen trong suot khong can encode phan duoi rong sau
-    # clip cuoi. Timeline chinh van giu nguyen do dai; overlay WebM ngan hon se
-    # tu het hieu luc, nen day chi la toi uu luc render va khong sua plan da luu.
-    if str(out.get("background") or "").strip().lower() == "transparent":
-        out["durationInFrames"] = max(
-            clip["from"] + clip["durationInFrames"] for clip in layers)
+    # Composite trong suot khong can encode phan rong sau clip cuoi. Timeline
+    # chinh van giu nguyen do dai; overlay WebM ngan hon se tu het hieu luc.
+    out["durationInFrames"] = end
     return out
 
 
@@ -6860,6 +6987,10 @@ PAGE = r"""<!doctype html>
                           aria-selected="false" aria-controls="paneTrans"
                           title="Thư viện chuyển cảnh — kéo vào vạch giữa hai cảnh">Chuyển cảnh<span
                           class="tabn" id="txcount"></span></button>
+                  <button class="ptab" id="tabEl" role="tab"
+                          aria-selected="false" aria-controls="paneEl"
+                          title="Thư viện element Remotion — kéo thẳng xuống track Remotion">Element<span
+                          class="tabn" id="elcount"></span></button>
                 </div>
                 <div class="pane" id="paneProp" role="tabpanel">
                 <!-- Chi con thanh CAN LE o day: no doi cho dat cua clip tren
@@ -6875,6 +7006,12 @@ PAGE = r"""<!doctype html>
                 <div class="pane off" id="paneTrans" role="tabpanel">
                   <div class="txhead" id="txhead"></div>
                   <div class="txlist" id="txlist"></div>
+                </div>
+                <!-- Thu vien element Remotion. Keo mot o xuong track Remotion
+                     la ra mot clip ngay tai cho tha — khong qua buoc chon nao. -->
+                <div class="pane off" id="paneEl" role="tabpanel">
+                  <div class="txhead" id="elhead"></div>
+                  <div class="ellist" id="ellist"></div>
                 </div>
               </div>
             </aside>
@@ -7134,7 +7271,10 @@ class Handler(BaseHTTPRequestHandler):
                     # engine van la /api/remotion-init.
                     "remotion": {"types": sorted(REMOTION_TYPES),
                                  "motions": list(REMOTION_MOTIONS),
-                                 "motion_lbl": REMOTION_MOTION_LBL},
+                                 "motion_lbl": REMOTION_MOTION_LBL,
+                                 # Thu vien element: keo thang tu day xuong
+                                 # timeline, khong qua mot buoc chon nao.
+                                 "elements": remotion_elements()},
                     # Chuyen canh: ten lay tu chinh ffmpeg tren may nay, nhan
                     # tieng Viet lay tu TRANS_LBL — xem trans_catalog().
                     "trans": trans_catalog(),
