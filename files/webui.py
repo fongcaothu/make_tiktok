@@ -53,13 +53,21 @@ HOME = Path.home().resolve()
 SCENE_RE = re.compile(r"\[xong\s+(\d+)/(\d+)\]")
 PLAN_RE = re.compile(r"\|\s*(\d+)\s*canh")
 ENC_RE = re.compile(r"\[encode\s+(\d+)%\]")
+REMOTION_PROGRESS_RE = re.compile(r"\b(Rendered|Encoded)\s+(\d+)/(\d+)\b")
 
 JOBS = {}
 JOBS_LOCK = threading.Lock()
 MISSING = object()       # phan biet "khong gui truong" voi "gui null de xoa"
 
-# VieNeu chay ONNX CPU nhung moi tien trinh van nap mot bo model lon. Xep hang
-# de hai job cung luc khong tranh RAM/CPU roi cung cham hon.
+# Remotion la engine TUY CHON. Tuyet doi khong import bridge o day: V1 phai
+# khoi dong nhu cu va chi danh thuc Node/Remotion sau khi nguoi dung bam khoi
+# tao layer Remotion trong workspace.
+REMOTION_TYPES = {"image", "video", "audio", "text"}
+REMOTION_MOTIONS = {"none", "fade", "slide-up", "slide-left",
+                    "zoom-in", "zoom-out"}
+
+# VieNeu chay ONNX CPU nhung moi tien trinh van nap mot bo model lon. V1 la
+# server duy nhat, vi vay lock trong tien trinh la du de xep hang cac job TTS.
 VIENEU_CPU = threading.Lock()
 
 
@@ -77,7 +85,12 @@ FB_CACHE = HOME / "Library" / "Caches" / "make_tiktok" / "facebook"
 
 # VieNeu duoc cai tach biet ngay trong folder du an. Khong import package nay
 # tu Python chay server; ta goi runner bang interpreter cua venv rieng.
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+#
+# Moi tai nguyen dung chung deu neo qua REPO_ROOT. Truoc khi dong goi V1, file
+# nay nam o <repo>/files. Moi duong dan dung chung neo qua REPO_ROOT, khong de
+# cac duong dan le tu troi nhau.
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = REPO_ROOT
 VIENEU_ROOT = PROJECT_ROOT / ".vieneu-v3-turbo"
 VIENEU_PY = VIENEU_ROOT / "src" / ".venv" / "bin" / "python"
 VIENEU_RUNNER = Path(__file__).resolve().parent / "vieneu_tts.py"
@@ -171,7 +184,7 @@ def hook_status():
 # Lop phu thu hai cua mot video: vach "Theo: <nguon>" + logo, chay SUOT ca video
 # (khac hook chi hien vai giay dau). Render tai cho bang Pillow theo so do trong
 # templates/<bo>/spec.json, khong qua Studio vi Studio khong co khai niem nay.
-NGUON_DIR = Path(__file__).resolve().parent.parent / "templates"
+NGUON_DIR = REPO_ROOT / "templates"
 DEFAULT_BO = "khongsocho"      # bo template mac dinh cua kenh
 NGUON_LOCK = threading.Lock()
 NGUON_CACHE = {}
@@ -3406,7 +3419,7 @@ EXT_JOBS = {}
 EXT_LAST_SEEN = 0.0
 
 
-EXT_DIR = PROJECT_ROOT / "google-source-ext"
+EXT_DIR = REPO_ROOT / "google-source-ext"
 
 
 def ext_status():
@@ -4686,9 +4699,143 @@ def load_plan(folder):
     return auto_plan(folder)
 
 
+def normalize_remotion(raw):
+    """Chuan hoa container Remotion nhung giu nguyen moi thuoc tinh clip.
+
+    Workspace duoc phep luu clip dang soan do (vi du image chua chon src).
+    Duong render se kiem file bat buoc sau; autosave khong duoc lam mat ban
+    nhap chi vi nguoi dung chua dien xong mot field.
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("layer Remotion khong hop le")
+
+    def pos_int(value, default, name, maximum):
+        if isinstance(value, bool):
+            raise ValueError(f"Remotion {name} khong hop le")
+        try:
+            n = int(value)
+        except (TypeError, ValueError):
+            n = default
+        if n <= 0 or n > maximum:
+            raise ValueError(f"Remotion {name} khong hop le")
+        return n
+
+    doc = dict(raw)
+    doc["initialized"] = True
+    doc["width"] = pos_int(raw.get("width"), 1080, "width", 7680)
+    doc["height"] = pos_int(raw.get("height"), 1920, "height", 7680)
+    doc["fps"] = pos_int(raw.get("fps"), 30, "fps", 120)
+    doc["background"] = str(raw.get("background") or "transparent")[:128]
+    layers = raw.get("layers")
+    if layers is None:
+        layers = []
+    if not isinstance(layers, list) or len(layers) > 500:
+        raise ValueError("Remotion layers khong hop le")
+    clean, end = [], 1
+    for i, item in enumerate(layers):
+        if not isinstance(item, dict):
+            raise ValueError(f"Remotion clip {i + 1} khong hop le")
+        # JSON round-trip: loai cac doi tuong Python la, dong thoi sao chep sau
+        # de caller khong vo tinh sua state da luu. Khong loc khoa: hop dong cua
+        # layer nay la giu TOAN BO thuoc tinh cua tung clip Remotion.
+        try:
+            clip = json.loads(json.dumps(item, ensure_ascii=False))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Remotion clip {i + 1} khong phai JSON") from exc
+        kind = str(clip.get("type") or "")
+        if kind not in REMOTION_TYPES:
+            raise ValueError(f"Remotion clip {i + 1}: type khong hop le")
+        try:
+            at = int(clip.get("from", 0))
+            dur = int(clip.get("durationInFrames", 1))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Remotion clip {i + 1}: timing khong hop le") from exc
+        if at < 0 or dur <= 0:
+            raise ValueError(f"Remotion clip {i + 1}: timing khong hop le")
+        clip["from"], clip["durationInFrames"] = at, dur
+        if clip.get("motion") not in (None, "", *REMOTION_MOTIONS):
+            raise ValueError(f"Remotion clip {i + 1}: motion khong hop le")
+        clean.append(clip)
+        end = max(end, at + dur)
+    doc["layers"] = clean
+    doc["durationInFrames"] = max(
+        end, pos_int(raw.get("durationInFrames"), end,
+                     "durationInFrames", 24 * 60 * 60 * 120))
+    return doc
+
+
+def remotion_default(total=5.0):
+    frames = max(1, int(round(max(0.1, float(total or 5.0)) * 30)))
+    return normalize_remotion({
+        "initialized": True,
+        "width": 1080,
+        "height": 1920,
+        "fps": 30,
+        "durationInFrames": frames,
+        "background": "transparent",
+        "layers": [],
+    })
+
+
+def remotion_manifest(folder, raw):
+    """Manifest render; asset tuong doi duoc neo vao folder project."""
+    doc = normalize_remotion(raw)
+    if not doc or not doc["layers"]:
+        return None
+    out = dict(doc)
+    out.pop("initialized", None)
+    layers = []
+    for i, item in enumerate(doc["layers"]):
+        clip = dict(item)
+        if clip["type"] == "text":
+            if not isinstance(clip.get("text"), str):
+                raise ValueError(f"Remotion clip {i + 1}: thieu text")
+        else:
+            src = str(clip.get("src") or "").strip()
+            if not src:
+                raise ValueError(f"Remotion clip {i + 1}: chua chon source")
+            p = Path(src).expanduser()
+            if not p.is_absolute():
+                p = folder / p
+            p = p.resolve()
+            if not p.is_file():
+                raise ValueError(f"Remotion clip {i + 1}: khong thay {src}")
+            clip["src"] = str(p)
+        layers.append(clip)
+    out["layers"] = layers
+    # Composite Remotion co nen trong suot khong can encode phan duoi rong sau
+    # clip cuoi. Timeline chinh van giu nguyen do dai; overlay WebM ngan hon se
+    # tu het hieu luc, nen day chi la toi uu luc render va khong sua plan da luu.
+    if str(out.get("background") or "").strip().lower() == "transparent":
+        out["durationInFrames"] = max(
+            clip["from"] + clip["durationInFrames"] for clip in layers)
+    return out
+
+
+def remotion_progress(line):
+    """Doi log Remotion thanh tien do 0..0.82 cua mot folder.
+
+    Render frame trong Chrome thuong ngan; encode VP8 alpha moi la buoc dai.
+    Neu nen ca hai vao 4% nhu truoc, UI co the dung mot so hon 10 phut du log
+    van tang deu. Danh 5% cho render frame va 77% cho encode de thanh phan anh
+    dung cong viec that dang dien ra.
+    """
+    match = REMOTION_PROGRESS_RE.search(line)
+    if not match:
+        return None
+    phase, done, total = match.groups()
+    total = int(total)
+    if total <= 0:
+        return None
+    ratio = min(1.0, max(0.0, int(done) / total))
+    return (0.05 + 0.77 * ratio) if phase == "Encoded" else 0.05 * ratio
+
+
 def save_plan(folder, plan, hook=MISSING, clips=None, nguon=MISSING,
               music_auto=None, voice_db=MISSING, voice_speed=MISSING,
-              layers=MISSING):
+              layers=MISSING, remotion=MISSING):
     old_doc = read_plan_doc(folder)
     # Autosave phai giu nguyen can cuoc o DAU _plan.json. Mat hai khoa nay thi
     # lan reload ke tiep folder tu mat quyen load timeline.
@@ -4736,6 +4883,10 @@ def save_plan(folder, plan, hook=MISSING, clips=None, nguon=MISSING,
         doc["layers"] = keep
     elif old_doc.get("layers"):
         doc["layers"] = old_doc["layers"]
+    if remotion is not MISSING:
+        doc["remotion"] = normalize_remotion(remotion) if remotion else None
+    elif "remotion" in old_doc:
+        doc["remotion"] = old_doc["remotion"]
     # Co mat trong 'clips' (ke ca mang rong) la ghi de — xoa het clip cua mot
     # track phai luu duoc, neu khong lan mo lai clip cu song day.
     if clips and clips.get("voice") is not None:
@@ -6094,13 +6245,76 @@ def run_one(job, folder, opts, index, count):
             broll = saved.get("broll") or []
         if texts is None:
             texts = saved.get("text") or []
+        remotion = (opts.get("remotion") if explicit_plan
+                    else saved.get("remotion"))
         if "broll" in off:
             broll = []
         if "text" in off:
             texts = []
+        if "remotion" in off:
+            remotion = None
         # Layer Nen tat mat: bo anh bg* di, engine ve lai vien blur.
         if "bg" in off:
             opts = dict(opts, no_bg=True)
+
+        # Container Remotion la mot composite trong suot nam tren B-roll va
+        # duoi layer Chu. Chi nhanh nay moi import bridge va khoi dong Node;
+        # project khong khoi tao Remotion di thang duong ffmpeg cu.
+        rmanifest = remotion_manifest(folder, remotion) if remotion else None
+        if rmanifest:
+            import remotion_bridge as bridge
+            rjson = tmp / "remotion-manifest.json"
+            rout = tmp / "remotion-layer.webm"
+            rjson.write_text(json.dumps(rmanifest, ensure_ascii=False),
+                             encoding="utf-8")
+            log(job, "Remotion: dung composite layer...")
+
+            def remotion_proc(proc):
+                job["proc"] = proc
+
+            remotion_log_state = {"phase": "", "percent": -1}
+
+            def remotion_line(line):
+                # Node bao tung frame. Cap nhat progress o moi dong de UI
+                # khong nam im 0%; log thi chi giu mot dong moi 1% de tranh
+                # hang nghin dong giong nhau chiem lock va day mat loi that.
+                progress = remotion_progress(line)
+                match = REMOTION_PROGRESS_RE.search(line)
+                if progress is not None:
+                    bar(progress)
+                if match:
+                    phase, done, total = match.groups()
+                    percent = round(100 * int(done) / max(1, int(total)))
+                    if (phase == remotion_log_state["phase"]
+                            and percent == remotion_log_state["percent"]
+                            and int(done) != int(total)):
+                        return
+                    remotion_log_state.update(phase=phase, percent=percent)
+                log(job, "[remotion] " + line)
+
+            try:
+                bridge.render_manifest_streaming(
+                    rjson, rout, on_process=remotion_proc,
+                    on_line=remotion_line)
+            except subprocess.CalledProcessError:
+                # /api/cancel ket thuc ca process group Node/Chrome. Phan biet
+                # dung chu dong voi mot loi render that de UI hien dung trang thai.
+                if job.get("cancel"):
+                    raise Cancelled()
+                raise
+            finally:
+                job["proc"] = None
+            if job.get("cancel"):
+                raise Cancelled()
+            lane = max((int(c.get("lane") or 0) for c in broll), default=-1) + 1
+            broll = list(broll) + [{
+                "src": str(rout), "at": 0, "in": 0,
+                "dur": rmanifest["durationInFrames"] / rmanifest["fps"],
+                "x": 50, "y": 50, "scale": 100, "lane": lane,
+                "anim_in": "none", "anim_out": "none", "adur": 0.2,
+                "volume_db": 0, "alpha": True,
+            }]
+            bar(0.82)
         broll = [c for c in broll if (folder / str(c.get("src") or "")).is_file()]
         text_plan = ensure_texts(job, folder, texts)
 
@@ -6131,7 +6345,9 @@ def run_one(job, folder, opts, index, count):
                       opts.get("voice_db", MISSING),
                       layers=(opts.get("layers")
                               if isinstance(opts.get("layers"), dict)
-                              else MISSING))
+                              else MISSING),
+                      remotion=(opts.get("remotion")
+                                if "remotion" in opts else MISSING))
         # Tat layer Canh chinh: render ra video khong co canh nao (chi con chu /
         # b-roll / nen). Phai lam SAU save_plan — mắt la cong tac hien thi, khong
         # duoc phep xoa canh khoi _plan.json cua nguoi dung.
@@ -6227,10 +6443,14 @@ def run_one(job, folder, opts, index, count):
             # 90% ve muc cu — thanh tien do se dung im o muc canh suot buoc dai
             # nhat cua lan render.
             if scenes_total and not encoding:
-                # Dung canh chiem phan lon buoc dau; giu 8% cho noi timeline +
-                # tron WAV, roi encode cuoi nhay sang 90%. Khong con hien 85%
-                # ngay tu luc moi IN ke hoach canh nhu truoc.
-                bar(0.82 * min(1.0, scenes_done / scenes_total))
+                ratio = min(1.0, scenes_done / scenes_total)
+                if rmanifest:
+                    # Remotion da chiem 0..82%; dung canh chinh noi tiep 82..90
+                    # chu khong duoc keo thanh tien do lui ve dau.
+                    bar(0.82 + 0.08 * ratio)
+                else:
+                    # Duong ffmpeg cu van giu nguyen 0..82, tron/encode phan con.
+                    bar(0.82 * ratio)
         code = proc.wait()
         job["proc"] = None
         if code != 0:
@@ -6641,7 +6861,7 @@ PAGE = r"""<!doctype html>
 
           <section class="timeline-panel">
             <div class="timeline-head">
-              <div class="timeline-title"><b>Timeline</b><span>7 LAYERS</span></div>
+              <div class="timeline-title"><b>Timeline</b><span>8 LAYERS</span></div>
               <div class="deckbar">
                 <!-- Ba nut nay CHI CON ICON. Ca ba deu la thao tac dung mot
                      lan cho ca timeline va nam co dinh o dau thanh cong cu,
@@ -6695,6 +6915,8 @@ PAGE = r"""<!doctype html>
                      title="Sửa chữ / mẫu hook"><div class="labtop"><b data-ico="hook"><span>Hook</span></b><span class="labtools" data-lay="hook"></span></div><s id="nhook"></s></div><div class="body" id="t-hook"></div></div>
               <div class="trk txt" data-t="text"><div class="lab lab-btn" onclick="addText()"
                      title="Thêm một thẻ chữ"><div class="labtop"><b data-ico="txt"><span>Chữ</span><i class="labadd" data-ico="plus"></i></b><span class="labtools" data-lay="text"></span></div><s id="ntxt"></s></div><div class="body" id="t-txt"></div></div>
+              <div class="trk rem" data-t="remotion"><div class="lab lab-btn" onclick="remotionLayerClick()"
+                     title="Khởi tạo / mở container Remotion"><div class="labtop"><b data-ico="layers"><span>Remotion</span></b><span class="labtools" data-lay="remotion"></span></div><s id="nrem"></s></div><div class="body" id="t-remotion"></div></div>
               <div class="trk br"  data-t="broll"><div class="lab lab-btn" onclick="addBroll()"
                      title="Thêm ảnh B-roll"><div class="labtop"><b data-ico="layers"><span>B-roll</span><i class="labadd" data-ico="plus"></i></b><span class="labtools" data-lay="broll"></span></div><s id="nbr"></s></div><div class="body" id="t-br"></div></div>
               <div class="trk src" data-t="src"><div class="lab lab-btn" onclick="pickSrc()"
@@ -7118,6 +7340,7 @@ class Handler(BaseHTTPRequestHandler):
                                        "nguon": saved.get("nguon"),
                                        "broll": broll, "bvids": bvids,
                                        "text": saved.get("text") or [],
+                                       "remotion": saved.get("remotion"),
                                        "music_auto": saved.get("music_auto"),
                                        "voice_db": saved.get("voice_db", 0),
                                        "voice_total": round(vt, 3),
@@ -7435,8 +7658,37 @@ class Handler(BaseHTTPRequestHandler):
                           data.get("music_auto"),
                           data["voice_db"] if "voice_db" in data else MISSING,
                           layers=(data["layers"] if "layers" in data
-                                  else MISSING))
+                                  else MISSING),
+                          remotion=(data["remotion"] if "remotion" in data
+                                    else MISSING))
                 return self.send_json({"saved": True})
+            if u.path == "/api/remotion-init":
+                n = int(self.headers.get("Content-Length", 0))
+                data = json.loads(self.rfile.read(n) or b"{}")
+                folder = safe_path(data.get("folder", ""))
+                if not folder.is_dir() or not is_project(folder):
+                    return self.send_json({"error": "folder khong hop le"}, 400)
+                saved = read_plan_doc(folder).get("remotion")
+                if saved:
+                    # Layer da ton tai: tra state da luu, khong danh thuc Node
+                    # them mot lan chi vi UI bam lai vao nhan track.
+                    return self.send_json({"ready": True, "reused": True,
+                                           "remotion": normalize_remotion(saved)})
+                # Import LAZY o dung route khoi tao. /api/init, mo project va
+                # render ffmpeg thuong khong bao gio cham vao module nay.
+                import remotion_bridge as bridge
+                try:
+                    bridge.check_engine()
+                except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                    return self.send_json({"error": f"Remotion chua san sang: {exc}"}, 400)
+                total = data.get("total", 5)
+                return self.send_json({
+                    "ready": True,
+                    "reused": False,
+                    "remotion": remotion_default(total),
+                    "types": sorted(REMOTION_TYPES),
+                    "motions": sorted(REMOTION_MOTIONS),
+                })
             if u.path == "/api/broll-add":
                 n = int(self.headers.get("Content-Length", 0))
                 data = json.loads(self.rfile.read(n) or b"{}")
@@ -8190,11 +8442,11 @@ def main():
     here = Path(__file__).resolve().parent
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8765)
-    ap.add_argument("--start", default=str(here.parent), help="Thu muc mo dau")
+    ap.add_argument("--start", default=str(REPO_ROOT), help="Thu muc mo dau")
     ap.add_argument("--script", default=str(here / "make_tiktok.py"))
     ap.add_argument("--outdir", default=None,
                     help="Thu muc xuat chung. Mac dinh: luu ngay trong folder nguon")
-    ap.add_argument("--musicdir", default=str(here.parent / "Nhacnen"),
+    ap.add_argument("--musicdir", default=str(REPO_ROOT / "Nhacnen"),
                     help="Kho nhac nen dung chung cho moi folder")
     ap.add_argument("--api-key", default=None,
                     help=f"Khoa OpenAI API de viet lai loi doc. Khong dat thi doc "
@@ -8251,6 +8503,7 @@ def main():
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     url = f"http://127.0.0.1:{a.port}"
     print(f"  make_tiktok web UI  ->  {url}")
+    print(f"  repo root       : {REPO_ROOT}")
     print(f"  thu muc mo dau : {START_DIR}")
     print(f"  xuat ra        : {OUTDIR or 'ngay trong folder nguon'}")
     if vn["ready"]:

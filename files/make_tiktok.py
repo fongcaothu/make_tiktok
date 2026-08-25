@@ -1211,6 +1211,11 @@ def ov_chain(items, vcmd, vfc, cur, n, total, tmp=None):
 
         # ---- 1. input + cat/thu nho
         if it.get("vid"):
+            # WebM VP8 co alpha mang tag alpha_mode=1, nhung decoder VP8 mac
+            # dinh cua ffmpeg chi nhả yuv420p va lam mat alpha. Composite
+            # Remotion danh dau `alpha`; ep libvpx moi doc ra yuva420p that.
+            if it.get("alpha"):
+                vcmd += ["-c:v", "libvpx"]
             vcmd += ["-ss", f"{float(it.get('in') or 0):.3f}",
                      "-stream_loop", "-1",
                      "-t", f"{max(0.05, total):.3f}",
@@ -1315,6 +1320,7 @@ def overlay_items(folder, doc):
         out.append({
             "path": p, "src_wh": (iw, ih), "crop": box, "rad": rad,
             "vid": not is_img(p), "in": float(it.get("in") or 0),
+            "alpha": bool(it.get("alpha")),
             "volume_db": float(it.get("volume_db", -25)),
             "w": w, "h": h,
             "x": W * float(it.get("x", 50)) / 100 - w / 2,

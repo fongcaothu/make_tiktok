@@ -270,6 +270,15 @@
      canh -> b-roll -> text -> hook -> nguon. */
   .pvov{position:absolute;inset:0;z-index:2;pointer-events:none;overflow:hidden}
   .pvov img,.pvov video{position:absolute;display:block;will-change:transform,opacity}
+  /* Container Remotion nam GIUA B-roll va Chu ben trong cung mat phang pvov.
+     Kich thuoc/tile cua composition do JS dat de khop cach WebM Remotion duoc
+     scale theo be ngang roi can giua luc ffmpeg ghep vao video V1. */
+  .pvrem{position:absolute;left:0;top:50%;width:100%;overflow:hidden;
+    pointer-events:none;transform:translateY(-50%);z-index:1}
+  .rempvitem{position:absolute;box-sizing:border-box;transform-origin:center center;
+    will-change:transform,opacity;overflow:visible}
+  .rempvitem>.rempvmedia{position:absolute;inset:0;width:100%;height:100%;
+    display:block;margin:0}
   /* #pvov giu nguyen z-index 2 ke ca luc dang chinh: thu tu chong lop tren
      khung xem thu phai dung y ban render. Bat duoc chuot la nho moi lop nam
      tren no deu pointer-events:none, chu khong phai nho z-index. */
@@ -420,6 +429,7 @@
     text-overflow:ellipsis;white-space:nowrap}
   .trk.src .body{height:62px}
   .trk.txt .body{height:36px}
+  .trk.rem .body{height:34px}
   .trk.br  .body{height:40px}
   .trk.vo  .body{height:44px}
   .trk.mus .body{height:32px}
@@ -622,6 +632,22 @@
   .brblk,.txblk{position:absolute;top:4px;bottom:4px;border-radius:5px;
     display:flex;align-items:center;gap:7px;padding:0 8px;cursor:grab;
     overflow:hidden}
+  .remblk{position:absolute;display:flex;align-items:center;overflow:hidden;
+    gap:6px;padding:0 19px;border:1px solid rgba(180,140,255,.52);
+    border-radius:5px;cursor:grab;background:linear-gradient(90deg,
+    rgba(164,114,255,.34),rgba(164,114,255,.13))}
+  .remblk:hover{background:linear-gradient(90deg,rgba(164,114,255,.48),
+    rgba(164,114,255,.22))}
+  .remblk.on{border-color:var(--amber);box-shadow:0 0 0 1px var(--amber);z-index:6}
+  .remblk span{font:10px/1 var(--mono);color:#e5d8ff;overflow:hidden;
+    text-overflow:ellipsis;white-space:nowrap;pointer-events:none}
+  .remblk.rt-image{border-left-color:#78c8ff}.remblk.rt-video{border-left-color:#ff965d}
+  .remblk.rt-audio{border-left-color:#4de0b0}.remblk.rt-text{border-left-color:#78e178}
+  .remgrip{position:absolute;top:0;bottom:0;width:12px;cursor:ew-resize;z-index:4}
+  .remgrip.head{left:0}.remgrip.tail{right:0}
+  .remgrip::after{content:"";position:absolute;top:4px;bottom:4px;left:5px;
+    width:2px;border-radius:2px;background:rgba(255,255,255,.38)}
+  .remgrip:hover::after{background:var(--amber);box-shadow:0 0 6px var(--amber)}
   /* O chon mau: ba duong vao cung mot gia tri — bang mau bam nhanh, o ma hex
      de dan tu cho khac, va bang mau he thong khi can tia. */
   .cf{display:flex;flex-direction:column;gap:5px}
@@ -1372,14 +1398,17 @@
   .grip::before{background:var(--ice)}
   .grip:hover::before{box-shadow:0 0 8px var(--ice)}
   .dropline.on{background:var(--ice);box-shadow:0 0 9px var(--ice)}
-  .blk,.hkblk,.ngblk,.bgblk,.brblk,.txblk,.voblk,.musblk{border-radius:7px}
+  .blk,.hkblk,.ngblk,.bgblk,.brblk,.txblk,.remblk,.voblk,.musblk{border-radius:7px}
   .blk.on::after{background:rgba(169,229,251,.12);box-shadow:inset 0 0 0 2px var(--ice)}
-  .hkblk.on,.ngblk.on,.brblk.on,.txblk.on,.voblk.on,.musblk.on{
+  .hkblk.on,.ngblk.on,.brblk.on,.txblk.on,.remblk.on,.voblk.on,.musblk.on{
     border-color:var(--ice);box-shadow:0 0 0 1px var(--ice),0 0 14px rgba(169,229,251,.08)}
   .selband{border-color:var(--ice);background:rgba(169,229,251,.12)}
   .addbtn:hover{border-color:var(--ice);color:var(--ice)}
   .blkdel{background:#e6535b;border-radius:6px}
   .blkdel:hover{background:#ff626a}
+  #p-deck .reminsp .remsrc>div{display:flex;gap:6px;min-width:0}
+  #p-deck .reminsp .remsrc input{flex:1;min-width:0}
+  #p-deck .reminsp .remsrc button{flex:0 0 34px;width:34px;padding:0}
 
   /* Inputs, popup va thong bao cung chung ngon ngu graphite / ice. */
   button{border-radius:10px}
@@ -2211,8 +2240,9 @@
        `pan-x pan-y`, ma mot ngon tay khong the vua keo clip vua cuon track.
        preventDefault() trong cau noi cham->chuot mot minh khong du — iOS da
        chot huong cuon ngay tu touchstart. */
-    .trk.rul .body,.grip,.blk,.hkblk,.ngblk,.bgblk,.brblk,.txblk,.voblk,
-    .musblk,#pvov img,.ovbox b,#ph,#pvzoom.scene-edit{touch-action:none}
+    .trk.rul .body,.grip,.blk,.hkblk,.ngblk,.bgblk,.brblk,.txblk,.remblk,
+    .remgrip,.voblk,.musblk,#pvov img,.ovbox b,#ph,#pvzoom.scene-edit{
+      touch-action:none}
 
     /* ---- nua duoi, phan tren: timeline */
     .timeline-panel{grid-row:2;height:100%;min-height:0;margin:0;padding:6px;
