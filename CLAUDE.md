@@ -1191,6 +1191,63 @@ tay** — 193 mẫu theo `u = frame/span` cho mỗi giá trị `damping` đang d
 `makeTransform()` in `scale` ra **hai đối số** (`scale(1.2, 1.2)`); bản preview in
 y hệt để bài kiểm parity so thẳng chuỗi, không phải chuẩn hoá trước.
 
+#### Remotion Elements — 30 khối dựng sẵn lấy từ repo Remotion
+
+`remotion-v2/src/elements/` chứa **30 element** của thư viện
+[Remotion Elements](https://www.remotion.dev/elements): nền động, phụ đề theo
+từng chữ, biểu đồ, lower third, bản đồ bay, khung YouTube, bút dạ vẽ tay…
+
+**Chúng KHÔNG phải một gói npm.** Mỗi element là **đúng một file `.tsx`** nằm
+trong repo `remotion-dev/remotion` (`packages/docs/elements/<nhóm>/<tên>/`), làm
+ra để chép vào dự án rồi sửa. Trang web có nút "Install in Studio" nhưng nút đó
+chỉ bắn file vào một Remotion Studio **đang chạy**; không có lệnh CLI nào lấy cả
+bộ. Vì vậy có `scripts/sync-elements.mjs`:
+
+```bash
+cd remotion-v2
+npm run elements:sync     # tải về + sinh lại registry
+npm run elements:check    # chỉ báo file nào đã khác bản trên main
+npm run studio            # mở Studio, thấy đủ 30 element + ManifestVideo
+```
+
+Bốn chỗ phải để ý:
+
+- **Kích thước / fps / độ dài đọc từ `element-definitions.ts` của chính repo
+  Remotion**, không đoán. Một element khai 640×200 mà đặt vào khung 1920×1080
+  thì nó nằm lọt thỏm giữa một mảng đen. Script bóc luôn tên component từ dòng
+  `import` trong file đó, rồi sinh `src/elements/registry.gen.ts`; `Root.tsx`
+  chỉ `.map()` qua registry nên **thêm element mới không phải sửa `Root.tsx`**.
+  Id của composition thay `/` bằng `-` (id không nhận dấu gạch chéo).
+
+- **Dùng API cây git MỘT lần rồi tải qua `raw.githubusercontent`.** GitHub cho
+  60 request/giờ với IP không đăng nhập; gọi API cho từng thư mục là hết hạn
+  mức giữa chừng, còn `raw` thì không ăn vào hạn mức đó.
+
+- **Bốn element nền vẽ bằng WebGL** (`@remotion/effects`: liquid-contours,
+  paper-texture, notebook-paper, rotating-starburst). Chrome headless mặc định
+  **không cấp được WebGL2 context** và render chết ngay ở frame đầu với
+  `Failed to acquire WebGL2 context`. Vì vậy `remotion.config.ts` quay lại — và
+  trong đó **chỉ có đúng một dòng** `Config.setChromiumOpenGlRenderer('angle')`.
+  Mọi thứ khác (codec, image format, pixel format, ghi đè) vẫn do
+  `scripts/render-manifest.mjs` truyền trên dòng lệnh, để một bản render không
+  phụ thuộc vào việc file config có mặt hay không.
+
+- **`maps/watercolor-map` tải ảnh nền từ `collection.cooperhewitt.org`** nên nó
+  chết vì `delayRender()` hết giờ khi host đó chậm hoặc bị chặn. Đó là chuyện
+  của chính element, không phải của bộ khung — các element khác không đụng tới.
+
+Phụ thuộc kéo theo (đều pin đúng bản của core): `@remotion/captions` ·
+`effects` · `google-fonts` · `layout-utils` · `media` · `rough-notation` ·
+`sfx` · `shapes`, cộng `@turf/turf` và `maplibre-gl` cho hai element bản đồ.
+
+**Chưa nối được vào layer Remotion của bàn dựng.** Manifest hôm nay chỉ có bốn
+loại clip (`image` · `video` · `audio` · `text`), còn element là component React
+**không nhận prop** (`ComponentType<Record<string, never>>`) với nội dung viết
+cứng bên trong. Muốn chọn element từ bàn dựng thì phải thêm loại clip thứ năm và
+một bảng khai prop cho từng element — việc đó chưa làm. Hôm nay đường dùng là mở
+Studio, sửa ngay trên canvas (phần lớn element dựng bằng `Interactive.Div` nên
+sửa được bằng chuột), rồi render ra file.
+
 ### Tách nền b-roll — nút trong nhóm Cơ bản
 
 Chọn một clip B-roll **là ảnh** → bảng Thuộc tính có nút **Tách nền**: giữ chủ
