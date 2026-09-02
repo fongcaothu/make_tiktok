@@ -1,6 +1,6 @@
 ---
 name: tiktok-news-video
-description: Dựng và sửa video tin tức dọc 1080×1920 bằng công cụ make_tiktok trong dự án này (files/make_tiktok.py + files/webui.py). Dùng skill này bất cứ khi nào người dùng nhắc tới việc tạo/render clip từ một folder nguồn, chỉnh timeline, ảnh hook, lớp nguồn, ảnh nền, giọng đọc, nhạc nền, hoặc báo lỗi về video xuất ra (tiếng bật tắt, lệch tiếng, nền blur, cảnh đứng im, render treo) — kể cả khi họ không gọi tên công cụ. Cũng dùng khi cần sửa code trong files/*.py hoặc kiểm chứng một file mp4 đã render.
+description: Dựng và sửa video tin tức dọc 1080×1920 bằng công cụ make_tiktok trong dự án này (files/engine/make_tiktok.py + files/web/webui.py). Dùng skill này bất cứ khi nào người dùng nhắc tới việc tạo/render clip từ một folder nguồn, chỉnh timeline, ảnh hook, lớp nguồn, ảnh nền, giọng đọc, nhạc nền, hoặc báo lỗi về video xuất ra (tiếng bật tắt, lệch tiếng, nền blur, cảnh đứng im, render treo) — kể cả khi họ không gọi tên công cụ. Cũng dùng khi cần sửa code trong files/<vai-tro>/*.py hoặc kiểm chứng một file mp4 đã render.
 ---
 
 # Dựng video tin tức bằng make_tiktok
@@ -19,7 +19,7 @@ chứng*.
 timeline trong `_plan.json`, sinh ảnh hook/nguồn, và gọi lại chính engine.
 
 ```bash
-python3 files/webui.py --port 8799
+python3 files/web/webui.py --port 8799
 ```
 
 **Người dùng báo lỗi về video đã xuất** → chạy bộ kiểm trước khi đoán:
@@ -50,7 +50,7 @@ thẻ hook        vài giây đầu, mờ dần rồi tắt
 
 Timeline trong web UI xếp đúng thứ tự đó từ trên xuống.
 
-Hai lớp phủ là PNG có alpha, sinh bởi `files/tpl_render.py` theo số đo trong
+Hai lớp phủ là PNG có alpha, sinh bởi `files/engine/tpl_render.py` theo số đo trong
 `templates/<bộ>/spec.json`. Sửa thiết kế thì sửa JSON, không sửa code.
 
 ## Kiểm chứng — đừng tin mắt thường

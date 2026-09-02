@@ -5,7 +5,8 @@ from unittest import mock
 
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+for _r in ("engine", "ingest", "automation", "web"):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / _r))
 import remotion_bridge
 
 

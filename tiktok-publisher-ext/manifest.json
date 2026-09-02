@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "TikTok Publisher cho make_tiktok",
+  "version": "0.4.0",
+  "description": "Xem hàng chờ và đưa video từ make_tiktok lên TikTok Studio.",
+  "permissions": ["storage", "alarms", "tabs", "scripting", "debugger"],
+  "host_permissions": [
+    "http://127.0.0.1:8799/*",
+    "https://www.tiktok.com/*"
+  ],
+  "background": {"service_worker": "background.js"},
+  "content_scripts": [{
+    "matches": ["https://www.tiktok.com/*"],
+    "js": ["content.js"],
+    "run_at": "document_idle"
+  }],
+  "action": {
+    "default_title": "TikTok Publisher",
+    "default_popup": "popup.html"
+  }
+}

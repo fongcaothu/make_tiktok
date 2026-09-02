@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Cau noi CLI hep giua Hermes va WebUI make_tiktok local."""
+
+import json
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+
+BASE = "http://127.0.0.1:8799"
+
+
+def request(path, payload=None):
+    data = None
+    headers = {}
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(BASE + path, data=data, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", "replace")
+        try:
+            detail = json.loads(body).get("error") or body
+        except json.JSONDecodeError:
+            detail = body
+        raise RuntimeError(f"HTTP {exc.code}: {detail}") from None
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"WebUI khong san sang tai {BASE}: {exc.reason}") from None
+
+
+def main(argv):
+    if not argv:
+        raise RuntimeError(
+            "usage: make-tiktok-api status|projects|jobs|job <id>|"
+            "build-url <URL bao/Facebook/TikTok/YouTube>")
+    command = argv[0]
+    if command == "status" and len(argv) == 1:
+        init = request("/api/init")
+        result = {"ok": True, "webui": BASE,
+                  "tts_ready": bool(init.get("tts", {}).get("ready")),
+                  "ai_ready": bool(init.get("ai", {}).get("ready"))}
+    elif command == "projects" and len(argv) == 1:
+        result = request("/api/projects")
+    elif command == "jobs" and len(argv) == 1:
+        result = request("/api/automation-jobs")
+    elif command == "job" and len(argv) == 2:
+        result = request("/api/job?id=" + urllib.parse.quote(argv[1]))
+    elif command == "build-url" and len(argv) == 2:
+        # `render: true` = dung che do "Tu dong tao video" cua Web UI. Hermes
+        # va cong tac tren Web UI chay CHUNG mot pipeline, khong phai hai
+        # duong song song — xem AGENTS.md muc 1 va 2.0.
+        result = request("/api/automation/import-url",
+                         {"url": argv[1], "render": True})
+    else:
+        raise RuntimeError("lenh hoac doi so khong hop le")
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except RuntimeError as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        raise SystemExit(1)

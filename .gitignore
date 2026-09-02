@@ -10,6 +10,9 @@ __pycache__/
 .telegram-*.log
 .telegram-*.err
 .telegram-offset.json
+.telegram-publish-flows.json
+.tiktok-publisher/
+.local-ai/
 .claude/settings.local.json
 
 # Generated/output — not source
@@ -34,3 +37,13 @@ outtro-/
 remotion-v2/node_modules/
 remotion-v2/public/.engine-assets/
 remotion-v2/runtime/
+
+.competitor-cache/
+
+# Thu muc nhap/QA tam — da don 2026-09-03, giu luat de khong quay lai lam ban
+# `git status` nua. Ba thu muc cu (_qa_tmp, backup-audioref, dieucay-tv) deu la
+# ban sao/nhap: anh cua dieucay-tv trung khit voi templates/dieucay/.
+_qa_tmp/
+backup-audioref/
+dieucay-tv/
+.env.telegram.bak-*

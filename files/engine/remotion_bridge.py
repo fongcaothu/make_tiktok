@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 ENGINE_ROOT = REPO_ROOT / "remotion-v2"
 ENGINE_SCRIPT = ENGINE_ROOT / "scripts" / "render-manifest.mjs"
 PREFERRED_NODE = Path("/opt/homebrew/opt/node@22/bin/node")

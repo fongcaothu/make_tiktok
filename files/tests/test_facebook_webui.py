@@ -20,7 +20,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
+for _r in ("engine", "ingest", "automation", "web"):
+    sys.path.insert(0, str(HERE.parent / _r))
 
 import webui as W                                               # noqa: E402
 import facebook_import as FBI                                   # noqa: E402
@@ -30,7 +31,7 @@ import video_understand as VU                                   # noqa: E402
 # probe_duration...) deu di qua bien do — khong gan thi chung nem AttributeError
 # ma khong noi vi sao.
 if getattr(W, "ENGINE", None) is None:
-    W.ENGINE = W.load_engine(HERE.parent / "make_tiktok.py")
+    W.ENGINE = W.load_engine(HERE.parent / "engine" / "make_tiktok.py")
 W.START_DIR = Path(tempfile.gettempdir()).resolve()
 
 CAPTION_DAI = (
@@ -59,12 +60,15 @@ class FbBase(unittest.TestCase):
         self.old_ai = dict(W.AI)
         W.AI = {"key": "sk-test", "model": "m", "transcribe_model": "t",
                 "vision_model": "v"}
+        self.old_rewrite_ai = dict(W.REWRITE_AI)
+        W.REWRITE_AI = {"provider": "gemini", "gemini_key": "AIza-test",
+                        "gemini_model": W.GEMINI_MODEL}
         self.old_jobs = dict(W.JOBS)
         # Moi thu di ra ngoai deu bi chan. Bat cu lan goi nao khong duoc stub
         # se lam bai kiem HONG chu khong lang le di ra mang.
         self.n_dl = self.n_understand = self.n_ai = 0
         self._dl, self._un, self._call = (FBI.download_video,
-                                          VU.understand_video, W._ai_call)
+                                          VU.understand_video, W._gemini_call)
 
         def dl(url, dest, **k):
             self.n_dl += 1
@@ -84,7 +88,7 @@ class FbBase(unittest.TestCase):
                     "transcript": VU.transcript_quality("x " * 60),
                     "visual": None}
 
-        def call(sys_prompt, user_msg):
+        def call(sys_prompt, user_msg, *_args, **_kwargs):
             self.n_ai += 1
             self.last_prompt = (sys_prompt, user_msg)
             return json.dumps(self.ai_reply)
@@ -92,13 +96,14 @@ class FbBase(unittest.TestCase):
         self.ai_reply = {"script": "Sang 22/8, [12 nguoi] da duoc dua ra ngoai.",
                          "hook": "12 NGUOI THOAT KHOI VU SAT LO",
                          "needs_review": False, "missing": []}
-        FBI.download_video, VU.understand_video, W._ai_call = dl, un, call
+        FBI.download_video, VU.understand_video, W._gemini_call = dl, un, call
 
     def tearDown(self):
-        FBI.download_video, VU.understand_video, W._ai_call = (
+        FBI.download_video, VU.understand_video, W._gemini_call = (
             self._dl, self._un, self._call)
         W.FB_CACHE = self.old_cache
         W.AI = self.old_ai
+        W.REWRITE_AI = self.old_rewrite_ai
         W.JOBS.clear(); W.JOBS.update(self.old_jobs)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
@@ -186,7 +191,7 @@ class TestKhongDu(FbBase):
         self.assertTrue(job["result"]["script"]["needs_review"])
 
     def test_json_hong_thi_bao_loi_chu_khong_lay_bua(self):
-        W._ai_call = lambda *a: "Xin loi, toi khong the viet bai nay."
+        W._gemini_call = lambda *a, **_k: "Xin loi, toi khong the viet bai nay."
         job = self.run_job(art_stub("Xem ngay"), [{"url": URL, "id": "v"}])
         self.assertEqual(job["status"], "error")
         self.assertIsNone(job["result"]["script"])

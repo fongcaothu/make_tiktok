@@ -6,7 +6,8 @@ import unittest
 from pathlib import Path
 
 FILES = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(FILES))
+for _r in ("engine", "ingest", "automation", "web"):
+    sys.path.insert(0, str(FILES / _r))
 import media_match as MM
 
 

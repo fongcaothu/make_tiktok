@@ -9,9 +9,10 @@ from pathlib import Path
 
 
 FILES = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(FILES))
+for _r in ("engine", "ingest", "automation", "web"):
+    sys.path.insert(0, str(FILES / _r))
 SPEC = importlib.util.spec_from_file_location(
-    "webui_remotion_workspace", FILES / "webui.py")
+    "webui_remotion_workspace", FILES / "web" / "webui.py")
 WEBUI = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(WEBUI)
 
@@ -146,7 +147,7 @@ class RemotionWorkspaceTests(unittest.TestCase):
         self.assertIsNone(WEBUI.remotion_progress("Bundling 100%"))
 
     def test_alpha_webm_forces_the_libvpx_decoder(self):
-        engine = WEBUI.load_engine(FILES / "make_tiktok.py")
+        engine = WEBUI.load_engine(FILES / "engine" / "make_tiktok.py")
         item = {
             "path": Path("remotion-layer.webm"),
             "at": 0, "dur": 1, "in": 0,

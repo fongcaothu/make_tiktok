@@ -114,6 +114,24 @@
   #p-deck>h2 .note{margin-left:0}
   #p-deck>h2 .navbar{margin-left:auto}
   #p-deck>.in{padding:10px 0 0}
+  .automation-marker{position:fixed;z-index:1200;display:flex;align-items:center;
+    gap:8px;max-width:min(340px,calc(100vw - 16px));min-height:36px;padding:7px 10px;
+    border:1px solid rgba(246,190,74,.42);border-radius:9px;
+    background:rgba(24,22,17,.94);color:#f7dfa7;box-shadow:0 9px 28px #0009;
+    font:600 11px/1.25 var(--mono);pointer-events:none;backdrop-filter:blur(8px)}
+  .automation-marker i{width:8px;height:8px;flex:none;border-radius:50%;
+    background:#f2b63f;animation:auto-pulse 1.4s infinite}
+  .automation-marker span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .automation-marker b{flex:none;color:#fff;font-size:10px}
+  .automation-marker[data-area="voice"]{border-color:rgba(62,224,176,.5);color:#baf8e5}
+  .automation-marker[data-area="voice"] i{background:#3ee0b0}
+  .automation-marker[data-area="timeline"]{border-color:rgba(169,229,251,.5);color:#cceffc}
+  .automation-marker[data-area="timeline"] i{background:#a9e5fb}
+  .automation-marker[data-area="render"]{border-color:rgba(255,92,76,.5);color:#ffd0cb}
+  .automation-marker[data-area="render"] i{background:#ff5c4c}
+  @keyframes auto-pulse{70%{box-shadow:0 0 0 7px rgba(242,182,63,0)}}
+  body.automation-locked :is(.sourcecol,.tracks,.insp,.deckbar,.stagectl,
+    .renderdock,#pvedit,#stage){filter:saturate(.55);opacity:.72}
   #p-deck .stage{border:0;border-radius:4px}
   #p-deck .tracks{border-color:var(--line);border-radius:4px}
   #p-deck .insp{border:0;border-radius:0;background:transparent;padding:11px 0}
@@ -1374,6 +1392,10 @@
   .renderdock .st{height:28px;display:inline-flex;align-items:center;padding:0 9px;
     background:#22252a;border:0}
   .renderdock .reveal{height:32px!important;padding:0 10px!important}
+  #p-deck .renderdock .capcut{padding:0 12px;color:#e9ecff;
+    background:linear-gradient(120deg,#292c36,#353949);font-weight:700}
+  #p-deck .renderdock .capcut:hover:not(:disabled){background:#41475b;color:#fff}
+  #p-deck .renderdock .capcut.working{opacity:.8;cursor:wait}
   .tracks{border-color:rgba(255,255,255,.09)!important;border-radius:14px!important;
     background:#0c0e11;box-shadow:inset 0 12px 35px rgba(0,0,0,.16)}
   .trk{border-bottom-color:rgba(255,255,255,.055)}
@@ -1694,14 +1716,17 @@
      chong len goc phai. */
   .homeitem{position:relative;min-width:0;display:flex}
   .homeitem>.homecard{flex:1;min-width:0}
-  .homedel{position:absolute;right:9px;top:9px;z-index:3;width:30px;height:30px;
+  .homeaction{position:absolute;top:9px;z-index:4;width:30px;height:30px;
     padding:0;display:grid;place-items:center;border-radius:9px;opacity:0;
     background:rgba(5,7,9,.72);border:1px solid rgba(255,255,255,.1);
     color:#cbd3d8;backdrop-filter:blur(7px);transition:.16s ease}
-  .homeitem:hover .homedel,.homedel:focus-visible{opacity:1}
+  .homedel{right:9px}.homecapcut{right:47px}
+  .homeitem:hover .homeaction,.homeaction:focus-visible{opacity:1}
   .homedel:hover:not(:disabled){background:#e0483c;border-color:transparent;
     color:#fff;transform:scale(1.05)}
-  .homedel:disabled{opacity:.45}
+  .homecapcut:hover:not(:disabled){background:#f4f7f8;border-color:transparent;
+    color:#080b0d;transform:scale(1.05)}
+  .homeaction:disabled{opacity:.38;cursor:not-allowed}
   .homecard{position:relative;min-width:0;height:218px;padding:0!important;
     overflow:hidden;display:flex!important;flex-direction:column!important;text-align:left!important;
     border:1px solid rgba(255,255,255,.075)!important;border-radius:17px!important;
@@ -1711,8 +1736,8 @@
     transform:translateY(-3px);box-shadow:0 19px 45px rgba(0,0,0,.29),0 0 0 1px rgba(169,229,251,.06)}
   .homecard.loading{pointer-events:none;border-color:rgba(169,229,251,.55)!important}
   .homecard.loading::after{content:"";position:absolute;inset:0;background:
-    linear-gradient(105deg,transparent 35%,rgba(169,229,251,.13) 50%,transparent 65%);
-    background-size:240% 100%;animation:work-sweep 1.2s linear infinite}
+    linear-gradient(105deg,transparent 10%,rgba(169,229,251,.14) 42%,rgba(169,229,251,.22) 50%,rgba(169,229,251,.14) 58%,transparent 90%);
+    background-size:320% 100%;animation:work-sweep 3.5s ease-in-out infinite alternate}
   .homepreview{position:relative;height:146px;flex:none;overflow:hidden;background:#111419}
   .homepreview img,.homepreview video{width:100%;height:100%;display:block;object-fit:cover;
     filter:saturate(.82) brightness(.78);transition:filter .25s ease,transform .35s ease}
@@ -1720,6 +1745,27 @@
     filter:saturate(1) brightness(.93);transform:scale(1.025)}
   .homepreview::after{content:"";position:absolute;inset:auto 0 0;height:56%;pointer-events:none;
     background:linear-gradient(transparent,#1b1e23)}
+  /* Cung ngon ngu chuyen dong voi clip voice dang tao: mot lop sang quet qua
+     thumb + cham trang thai pulse. Card van nhan click de vao theo doi. */
+  .homeitem.automation-busy .homepreview::before{content:"";position:absolute;z-index:2;
+    inset:0;background:linear-gradient(105deg,transparent 10%,rgba(169,229,251,.16) 40%,
+    rgba(255,255,255,.18) 50%,rgba(169,229,251,.16) 60%,transparent 90%);
+    background-size:320% 100%;animation:work-sweep 3.5s ease-in-out infinite alternate;pointer-events:none}
+  .homeitem.automation-busy .homepreview img,
+  .homeitem.automation-busy .homepreview video{filter:saturate(.7) brightness(.62)}
+  .homeitem.automation-busy .homeduration{display:none}
+  .homeautostatus{position:absolute;z-index:3;left:9px;right:9px;bottom:9px;
+    min-height:30px;padding:6px 8px;display:grid;grid-template-columns:auto minmax(0,1fr) auto;
+    align-items:center;gap:7px;border-radius:9px;background:rgba(7,11,14,.82);
+    border:1px solid rgba(169,229,251,.22);backdrop-filter:blur(9px);
+    font:8.5px/1.25 var(--mono);color:#d8edf5}
+  .homeautostatus[hidden]{display:none}
+  .homeautostatus i{width:7px;height:7px;border-radius:50%;background:var(--ice);
+    box-shadow:0 0 0 0 rgba(169,229,251,.55);animation:voice-pulse 1.2s ease-out infinite}
+  .homeautostatus span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .homeautostatus b{font-weight:700;color:var(--ice)}
+  @keyframes voice-pulse{0%{box-shadow:0 0 0 0 rgba(169,229,251,.55)}
+    70%,100%{box-shadow:0 0 0 7px rgba(169,229,251,0)}}
   .homeplaceholder{height:100%;display:grid;place-items:center;
     background:repeating-linear-gradient(135deg,#15191e 0 1px,#111419 1px 12px)}
   .homeplaceholder span{width:46px;height:46px;display:grid;place-items:center;border-radius:14px;
@@ -2495,3 +2541,37 @@
     .srcuse{height:19px;min-width:20px;font-size:10.5px;right:4px;bottom:4px}
   }
 
+/* ---- Cong tac "Tu dong tao video" -------------------------------------
+   Bat len thi mot cai dan link chay het pipeline: doc bai -> tai media ->
+   doc giong -> chia canh theo cau voice -> tim source -> render. Nut "Lay
+   bai" doi thanh "Tao video" de nguoi dung biet cu bam toi day la ra file
+   chu khong dung o popup nua. */
+.autoswitch{display:inline-flex;align-items:center;gap:7px;cursor:pointer;
+  user-select:none;flex:none;padding:0 2px}
+.autoswitch input{position:absolute;opacity:0;width:0;height:0}
+.autotrack{position:relative;width:32px;height:18px;border-radius:9px;
+  background:#333d47;transition:background .15s;flex:none}
+.autoknob{position:absolute;top:2px;left:2px;width:14px;height:14px;
+  border-radius:50%;background:#8d97a1;transition:transform .15s,background .15s}
+.autoswitch input:checked + .autotrack{background:#1f6f4a}
+.autoswitch input:checked + .autotrack .autoknob{transform:translateX(14px);
+  background:#4ade80}
+.autoswitch input:focus-visible + .autotrack{outline:2px solid var(--ice);
+  outline-offset:2px}
+.autolabel{font-size:11px;color:#8d97a1;white-space:nowrap}
+.autoswitch input:checked ~ .autolabel{color:#4ade80}
+/* Bat che do nay thi nut Lay bai doi mau de khong bam nham thoi quen cu. */
+body.autovideo #navgo{background:#1f6f4a;border-color:#2c8f61}
+@media(max-width:700px){ .autolabel{display:none} }
+
+/* Nut mo video da render tren the project o Home — cung ho voi .homedel /
+   .homecapcut, chi khac mau de no doc ra la "xem ket qua".
+
+   LUON HIEN (opacity:1), khac hai nut kia chi hien khi re chuot: no vua la
+   nut vua la DAU HIEU "project nay da co video". An di thi phai re tung the
+   moi biet cai nao da xong — dung thu can nhin thay nhat sau mot loat chay
+   tu dong. */
+.homeaction.homevideo{right:85px;opacity:1;color:#4ade80;
+  border-color:rgba(74,222,128,.35)}
+.homeaction.homevideo:hover:not(:disabled){background:#1f6f4a;
+  border-color:transparent;color:#fff;transform:scale(1.05)}

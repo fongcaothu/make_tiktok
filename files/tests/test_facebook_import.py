@@ -26,7 +26,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
+for _r in ("engine", "ingest", "automation", "web"):
+    sys.path.insert(0, str(HERE.parent / _r))
 
 import facebook_import as FBI                                   # noqa: E402
 import video_understand as VU                                   # noqa: E402

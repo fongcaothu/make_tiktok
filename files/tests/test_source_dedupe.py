@@ -5,9 +5,10 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "files"))
+for _r in ("engine", "ingest", "automation", "web"):
+    sys.path.insert(0, str(ROOT / "files" / _r))
 SPEC = importlib.util.spec_from_file_location(
-    "webui_source_dedupe", ROOT / "files" / "webui.py")
+    "webui_source_dedupe", ROOT / "files" / "web" / "webui.py")
 WEBUI = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(WEBUI)
 

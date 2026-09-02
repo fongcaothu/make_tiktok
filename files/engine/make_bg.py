@@ -17,7 +17,7 @@ Chu (ngay, tieu de, "Theo: ...") KHONG nam trong nen — tpl_render.py ve len sa
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "templates" / "khongsocho"
 W, H = 1080, 1920
 

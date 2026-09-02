@@ -1,0 +1,21 @@
+<!doctype html><html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TikTok Publisher</title><link rel="stylesheet" href="popup.css"></head>
+<body>
+  <header><h1>TikTok Publisher</h1><button id="refresh" title="Làm mới">↻</button></header>
+  <section id="pair" class="card hidden">
+    <strong>Kết nối make_tiktok</strong>
+    <p>Nhập mã 6 số được in khi server khởi động.</p>
+    <div class="row"><input id="code" maxlength="6" inputmode="numeric" placeholder="000000"><button id="pairBtn">Kết nối</button></div>
+  </section>
+  <section id="account" class="card">
+    <div class="status"><span id="dot" class="dot checking"></span><div><strong id="state">Đang kiểm tra…</strong><small id="username"></small></div></div>
+    <button id="connect" class="danger hidden">Connect</button>
+    <button id="bind" class="hidden">Gắn nick này</button>
+    <p id="reason" class="reason"></p>
+  </section>
+  <main id="jobs"></main>
+  <p id="empty" class="empty hidden">Chưa có video trong hàng chờ.</p>
+  <div id="toast" class="toast hidden"></div>
+  <script src="popup.js"></script>
+</body></html>

@@ -1,7 +1,7 @@
 # Bẫy ffmpeg trong dự án này
 
 Mỗi mục dưới đây là một lỗi đã xảy ra thật, kèm cách phát hiện và cách né. Đọc
-trước khi sửa `mix_and_export()` hoặc `build_clip()` trong `files/make_tiktok.py`.
+trước khi sửa `mix_and_export()` hoặc `build_clip()` trong `files/engine/make_tiktok.py`.
 
 ## Mục lục
 

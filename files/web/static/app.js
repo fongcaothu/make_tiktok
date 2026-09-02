@@ -41,6 +41,7 @@ const ICO = {
   copy:   '<rect x="9" y="3.4" width="11.6" height="14" rx="2.3"/><path d="M15.4 20.6H5.9a2.5 2.5 0 0 1-2.5-2.5V7.4"/>',
   paste:  '<path d="M9 4.6H6.8a2.4 2.4 0 0 0-2.4 2.4v11.6a2.4 2.4 0 0 0 2.4 2.4h10.4a2.4 2.4 0 0 0 2.4-2.4V7a2.4 2.4 0 0 0-2.4-2.4H15"/><rect x="9" y="2.6" width="6" height="4" rx="1.4"/><path d="M8.4 13.4h7.2M8.4 17h5"/>',
   trash:  '<path d="M4.4 6.6h15.2M9.4 6.6V4.4h5.2v2.2M6.6 6.6l.9 13a1.6 1.6 0 0 0 1.6 1.5h5.8a1.6 1.6 0 0 0 1.6-1.5l.9-13"/>',
+  capcut: '<path d="M3.2 5.2 20.8 18.8M20.8 5.2 3.2 18.8"/><path d="M4 7.8h16v8.4H4z"/>',
   plus:   '<path d="M12 5.2v13.6M5.2 12h13.6"/>',
   refresh:'<path d="M20.2 12a8.2 8.2 0 1 1-2.6-6"/><path d="M20.4 4.4v5.2h-5.2"/>',
   home:   '<path d="M3.5 10.7 12 3.8l8.5 6.9"/><path d="M5.5 9.8v10.4h13V9.8M9.4 20.2v-6.4h5.2v6.4"/>',
@@ -145,7 +146,10 @@ const api = async (u, o) => {
   }
 };
 const fileURL = p => '/api/file?path=' + encodeURIComponent(p);
-const srcURL = n => fileURL(cur + '/' + n);
+// Project moi co the dung lai cung path + ten file (video-doi-thu/goc-1.mp4)
+// sau khi project cu vao Thung rac. Them revision cua lan nap plan de the
+// <video> khong giu decoder/frame cua file cu co URL giong het.
+const srcURL = n => fileURL(cur + '/' + n) + '&t=' + WKEY;
 // HTMLMediaElement.volume chi nhan 0..1. Danh san 6 dB headroom de muc 0 dB
 // con duong tang that len +6 dB trong preview: 0 dB ~= .501, +6 dB = 1.
 // Render cuoi van dung gain dB day du trong ffmpeg, ham nay chi cho trinh duyet.
@@ -163,10 +167,14 @@ let PUBLIC_WEB = false, DESKTOP_PATH = '';
 // song lai workspace cua folder truoc sau khi nguoi dung da di noi khac.
 let NAVSEQ = 0;
 let JOB_KIND = null, JOB_FOLDER = null, JOB_PROGRESS = 0, LAST_RENDER = null;
+let COMP_ENTERED = false;   // job giai ma doi thu: da nap plan khi media_done chua
 // Moi thay doi timeline tang mot revision. Job render chup revision luc bam
 // Tao clip; neu nguoi dung sua tiep trong luc job chay thi output do la snapshot
 // cu, khong duoc tiep tuc gan nhan "da tao clip" cho timeline hien tai.
 let PLAN_REV = 0, RENDER_REV = null;
+let AUTLOCK = false, PROJECT_EVENTS = null, PROJECT_EVENT_REV = null;
+let PROJECT_EVENT_BUSY = false, PROJECT_EVENT_TIMER = null;
+let AUTOMATION_MARKER_LOCK = null;
 let TTS = null, HOOK = null, MUSIC = [], MUSICDIR = '', MUSICDB = -9, VOICEDB = 0;
 let NGUON = null, NGTEXT = '', NGBO = 'khongsocho';   // lop nguon
 let AI = null;                                        // viet lai bang OpenAI
@@ -883,10 +891,105 @@ function restoreProjectView(path) {
   return true;
 }
 
+function setAutomationLock(lock) {
+  AUTLOCK = !!(lock && lock.locked);
+  document.body.classList.toggle('automation-locked', AUTLOCK);
+  if (AUTLOCK) {
+    clearTimeout(saveTimer); savePend = false;
+  }
+  paintAutomationMarker(AUTLOCK ? lock : null);
+}
+
+function automationTarget(area) {
+  const choices = {
+    source: ['#sourcecol', '.trk[data-t="src"]'],
+    voice: ['#t-voice', '.trk[data-t="audio"]'],
+    timeline: ['.trk[data-t="src"]', '#tracks'],
+    render: ['.renderdock', '.stagectl']
+  };
+  for (const sel of (choices[area] || choices.timeline)) {
+    const el = document.querySelector(sel);
+    if (el && el.getClientRects().length) return el;
+  }
+  return $('tracks') || $('deckwrap');
+}
+
+function paintAutomationMarker(lock=AUTOMATION_MARKER_LOCK) {
+  AUTOMATION_MARKER_LOCK = lock;
+  let tip = $('automationMarker');
+  if (!lock || !lock.locked || !$('deckwrap') || $('deckwrap').style.display === 'none') {
+    if (tip) tip.remove();
+    return;
+  }
+  if (!tip) {
+    tip = document.createElement('div');
+    tip.id = 'automationMarker'; tip.className = 'automation-marker';
+    document.body.appendChild(tip);
+  }
+  const area = lock.area || 'timeline';
+  tip.dataset.area = area;
+  tip.innerHTML = `<i></i><span>${esc(lock.stage || 'Hệ thống đang xử lý')}</span>`
+    + `<b>${Math.max(0, Math.min(100, Number(lock.progress) || 0))}%</b>`;
+  const target = automationTarget(area), r = target.getBoundingClientRect();
+  const tw = tip.offsetWidth || 250, th = tip.offsetHeight || 38;
+  let left = r.left + Math.min(r.width - tw - 8, Math.max(8, r.width * .5 - tw * .5));
+  let top = r.top + 8;
+  if (area === 'source') { left = r.left + 8; top = r.top + 52; }
+  if (area === 'render') { left = r.right - tw; top = r.top - th - 8; }
+  tip.style.left = Math.max(8, Math.min(innerWidth - tw - 8, left)) + 'px';
+  tip.style.top = Math.max(8, Math.min(innerHeight - th - 8, top)) + 'px';
+}
+addEventListener('resize', () => paintAutomationMarker(), {passive: true});
+addEventListener('scroll', () => paintAutomationMarker(), {passive: true, capture: true});
+
+function stopProjectEvents() {
+  clearTimeout(PROJECT_EVENT_TIMER); PROJECT_EVENT_TIMER = null;
+  if (PROJECT_EVENTS) PROJECT_EVENTS.close();
+  PROJECT_EVENTS = null; PROJECT_EVENT_REV = null; PROJECT_EVENT_BUSY = false;
+  setAutomationLock(null);
+}
+
+async function reloadAutomationRevision(path) {
+  if (PROJECT_EVENT_BUSY || path !== cur) return;
+  PROJECT_EVENT_BUSY = true;
+  try {
+    rememberProjectView();
+    curInfo = await api('/api/folder?path=' + encodeURIComponent(path));
+    if (path !== cur) return;
+    await loadPlan(false, false);
+    if (path !== cur) return;
+    restoreProjectView(path);
+    drawAll(); tickPlayhead(); histReset();
+  } catch (e) {
+    console.warn('realtime timeline:', e);
+  } finally { PROJECT_EVENT_BUSY = false; }
+}
+
+function startProjectEvents(path) {
+  stopProjectEvents();
+  const es = new EventSource('/api/project-events?path=' + encodeURIComponent(path));
+  PROJECT_EVENTS = es;
+  es.addEventListener('project', e => {
+    if (path !== cur || es !== PROJECT_EVENTS) return;
+    let d; try { d = JSON.parse(e.data); } catch (_) { return; }
+    const wasLocked = AUTLOCK;
+    setAutomationLock(d.lock);
+    if (PROJECT_EVENT_REV === null) { PROJECT_EVENT_REV = d.revision; return; }
+    if (d.revision !== PROJECT_EVENT_REV) {
+      PROJECT_EVENT_REV = d.revision;
+      if (AUTLOCK || wasLocked) {
+        clearTimeout(PROJECT_EVENT_TIMER);
+        PROJECT_EVENT_TIMER = setTimeout(() => reloadAutomationRevision(path), 180);
+      }
+    }
+  });
+}
+
 function clearWorkspace(note='Chọn một project chấm xanh để mở Bàn dựng.') {
   // Phai ghi not folder cu TRUOC khi bo cur/PLAN; planDoc() doc hai bien nay.
   rememberProjectView();
   flushPlan();
+  stopProjectEvents();
   HINTS = null; HINTASK = 0; hintClose();  // ra khoi project thi goi y khong con nghia
   VTL = null; vselExit();
   pvStop();
@@ -1039,6 +1142,7 @@ async function select(path) {
   tickPlayhead();
   histReset();           // lich su hoan tac rieng cho tung folder
   peekHints();           // khong await: chi de hien hang hoi o cuoi timeline
+  startProjectEvents(path);
 }
 
 // Doc lai folder ma KHONG nap lai nguyen _plan.json. Day la nut danh cho luc
@@ -2575,7 +2679,8 @@ function sceneDrag(e, i) {
 // folder cho ban dung va chi con dang doc giong — tu goc nhin cua timeline thi
 // doan do y het mot lan tao voice binh thuong.
 function isTtsJob(kind) {
-  return kind === 'tts' || kind === 'tts-replace' || kind === 'article-voice';
+  return kind === 'tts' || kind === 'tts-replace' || kind === 'article-voice'
+    || kind === 'competitor-voice';
 }
 
 // Kind cua server -> nhan cua trang web. Job Nhap bai da qua moc `media_done`
@@ -2584,7 +2689,9 @@ function isTtsJob(kind) {
 // khong co clip cho nao.
 function jobKind(j) {
   const k = (j && j.kind) || 'render';
-  return (k === 'article' && j && j.media_done) ? 'article-voice' : k;
+  if (k === 'article' && j && j.media_done) return 'article-voice';
+  if (k === 'competitor' && j && j.media_done) return 'competitor-voice';
+  return k;
 }
 
 function drawVoiceTrack() {
@@ -3631,7 +3738,7 @@ function planDoc() {
 function canSave() { return !!cur && Array.isArray(PLAN); }
 
 function savePlanSoon() {
-  if (!canSave()) return;
+  if (!canSave() || AUTLOCK) return;
   PLAN_REV++;
   // LAST_RENDER tro toi ban xuat gan nhat, khong phai ban xuat cua timeline
   // vua sua. Giu nhan "da tao clip" o day da lam nguoi dung mo nham file cu
@@ -3647,7 +3754,7 @@ function savePlanSoon() {
 
 function flushPlan() {
   clearTimeout(saveTimer);
-  if (!savePend || !canSave()) return;
+  if (!savePend || !canSave() || AUTLOCK) return;
   savePend = false;
   commitHist();                           // chot mot buoc lich su cung nhip
   fetch('/api/plan-save', {method: 'POST',
@@ -6172,6 +6279,12 @@ function pickSrc() {
        <div class="prog" id="sabar" style="display:none;margin-top:9px"><i></i></div>
      </div>
      <div style="margin-top:15px;padding-top:14px;border-top:1px dashed var(--line2)">
+       <button id="sdec" style="width:100%">${ic('search')} Giải mã video đối thủ</button>
+       <div class="hint" style="margin-top:7px">Tải video đối thủ → tìm đoạn
+         HOOK (cắt bỏ) → tìm VIDEO NGUỒN GỐC nằm bên trong → tạo project từ
+         nguồn gốc đó.</div>
+      </div>
+      <div style="margin-top:15px;padding-top:14px;border-top:1px dashed var(--line2)">
        <button id="sfile" style="width:100%">Hoặc chọn ảnh / video có sẵn...</button>
      </div>`,
     `<span class="sp"></span>
@@ -6284,6 +6397,7 @@ function pickSrc() {
   }
 
   $('sfile').onclick = () => { closeModal(); openAddSrc(); };
+  $('sdec').onclick = () => { closeModal(); decodeComp(); };
   // `-1` = khong nham vao o cảnh nao ca; `true` = mo tu day, nen popup tim se
   // co nut quay lai va se NOI file thanh canh moi chu khong chi lap o do.
   $('sfind').onclick = () => findSource(-1, true);
@@ -6343,6 +6457,146 @@ function pickSrc() {
       $('sdlst').textContent = e.message;
     }
   };
+}
+
+// -------------------------------------------- giai ma video doi thu
+// Tai video doi thu -> tim doan HOOK (cat bo) -> tim VIDEO NGUON GOC nam ben
+// trong -> tao project tu nguon goc. Backend: /api/competitor-*.
+// `preUrl`: link da co san (vi du tu o "Lay bai" o Home) — dien san + tu chay.
+function decodeComp(preUrl) {
+  let jobId = null, timer = null;
+  const fmt = s => Math.round(s * 10) / 10;
+  openModal('Giải mã video đối thủ',
+    `<label>Dán link video đối thủ (TikTok / YouTube)</label>
+     <div style="display:flex;gap:8px">
+       <input id="dcu" spellcheck="false" style="flex:1;min-width:0"
+              placeholder="https://www.tiktok.com/@.../video/...">
+       <button class="go" id="dcgo">Phân tích</button>
+     </div>
+     <div class="prog" id="dcbar" style="display:none;margin-top:9px"><i></i></div>
+     <div id="dclog" class="hint" style="margin-top:9px;white-space:pre-wrap"></div>
+     <div id="dcres" style="margin-top:12px;display:none"></div>`,
+    `<span class="sp"></span>
+     <button id="dcstop" style="display:none">Huỷ</button>
+     <button id="dcclose" onclick="closeModal()">Đóng</button>`);
+
+  const log = m => { if ($('dclog')) $('dclog').textContent += (m || '') + '\n'; };
+  const busy = on => {
+    modalBusy(on);
+    if ($('dcgo')) $('dcgo').disabled = on;
+    if ($('dcstop')) $('dcstop').style.display = on ? '' : 'none';
+    if ($('dcbar')) $('dcbar').style.display = on ? '' : 'none';
+  };
+
+  $('dcstop').onclick = async () => {
+    if (!jobId) return;
+    try { await api('/api/cancel?id=' + jobId, {method: 'POST'}); }
+    catch (e) { log(e.message); }
+  };
+  $('dcu').onkeydown = e => { if (e.key === 'Enter') $('dcgo').click(); };
+  if (preUrl) {
+    $('dcu').value = preUrl;
+    setTimeout(() => $('dcgo').click(), 300);
+  }
+
+  $('dcgo').onclick = async () => {
+    const url = $('dcu').value.trim();
+    if (!/^https?:\/\//.test(url)) { log('Link không hợp lệ.'); return; }
+    $('dcres').style.display = 'none'; $('dclog').textContent = '';
+    busy(true); log('đang tạo job...');
+    try {
+      const j = await api('/api/competitor-decode', {method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({url})});
+      jobId = j.id;
+      log('job ' + jobId + ' — đang chạy (tải + phân tích, có thể mất vài phút)...');
+      clearInterval(timer);
+      timer = setInterval(async () => {
+        if (!$('dcbar')) { clearInterval(timer); return; }
+        let d;
+        try {
+          d = await api('/api/competitor-result', {method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({id: jobId})});
+        } catch (e) { log(e.message); return; }
+        $('dcbar').firstChild.style.width = (d.progress || 0) + '%';
+        if (d.status === 'done') {
+          clearInterval(timer); busy(false);
+          renderDecodeResult(d.result || {});
+        } else if (d.status === 'error' || d.status === 'cancelled') {
+          clearInterval(timer); busy(false);
+          log((d.result && d.result.error) || (d.log || []).slice(-1)[0]
+              || (d.status === 'cancelled' ? 'Đã huỷ.' : 'Thất bại.'));
+        } else {
+          const lines = d.log || [];
+          if (lines.length) log(lines.join('\n'));
+        }
+      }, 1100);
+    } catch (e) { busy(false); log(e.message); }
+  };
+
+  function renderDecodeResult(r) {
+    const box = $('dcres');
+    box.style.display = '';
+    const h = r.hook || {};
+    const runs = (r.source_runs || []).map(x =>
+      `[${fmt(x.start)}s → ${fmt(x.end)}s]`).join(' ');
+    const fam = r.source_family || {};
+    box.innerHTML =
+      `<div style="border:1px solid var(--line2);border-radius:10px;padding:10px">
+         <b>Đoạn HOOK (sẽ cắt bỏ):</b> 0 → ${fmt(h.end || 0)}s
+           <span class="hint">(${h.reason === 'overlay_tinh' ? 'có hook-PNG đè'
+             : 'đoạn đầu nguồn gốc'})</span><br>
+         <b>Video NGUỒN GỐC tìm được:</b> ${r.source_total || 0}s
+           (${(fam.segments || []).length} đoạn cùng nguồn)<br>
+         <span class="hint">${runs}</span><br>
+         ${r.source_file ? `<span class="hint">file: ${esc(r.source_file)}</span><br>` : ''}
+         ${(r.repeat && r.repeat.runs && r.repeat.runs.length)
+           ? `<span class="hint">hook lặp lại ở ${r.repeat.runs.map(
+               x => `[${fmt(x[0])}→${fmt(x[1])}s]`).join(', ')} — đúng kiểu
+               "hook = đoạn trích time-shift".</span><br>` : ''}
+         <button id="dcmk" class="go" style="margin-top:9px;width:100%">
+           Tạo project từ nguồn gốc này</button>
+         <div id="dcmkst" class="hint" style="margin-top:7px"></div>
+       </div>`;
+    if ($('dcmk')) $('dcmk').onclick = async () => {
+      const btn = $('dcmk');
+      btn.disabled = true;
+      $('dcmkst').textContent = 'đang tạo folder project...';
+      try {
+        const out = await api('/api/competitor-makeproj', {method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({id: jobId, parent: cur})});
+        $('dcmkst').textContent = 'Đã tạo: ' + out.folder +
+          ' — mở folder này từ Home để biên tập tiếp.';
+      } catch (e) {
+        $('dcmkst').textContent = e.message; btn.disabled = false;
+      }
+    };
+  }
+}
+
+// -------------------------------------------- giai ma doi thu TREN TIMELINE
+// Dung nhu job "Nhap bai tu Telegram": dan link o "Lay bai" -> namespace luon,
+// moi buoc chay realtime tren timeline (canh chinh, voice) voi tien do + dong
+// log hien tren dock va tooltip. Khong dung popup rieng nhu decodeComp().
+async function startCompetitorTimeline(url) {
+  // Moi link doi thu la mot project doc lap, giong luong nhap bai moi.
+  // Khong tai su dung project dang mo ke ca no dang trong: project do co the
+  // nam o bat ky dau, con project tu link phai luon do server tao tren Desktop.
+  const body = {url, project: ''};
+  let j;
+  try {
+    j = await api('/api/competitor-timeline', {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  } catch (e) { toast(e.message); return; }
+  jobId = j.id; JOB_KIND = 'competitor'; JOB_FOLDER = j.folder || cur;
+  JOB_PROGRESS = 0; COMP_ENTERED = false;
+  setDockStatus('đang gỡ video đối thủ', 'running');
+  $('stop').disabled = false; updateBar();
+  if (j.folder && j.folder !== cur) await gotoFolder(j.folder, j.parent);
+  clearInterval(timer); timer = setInterval(poll, 700); poll();
+  toast('Đang giải mã video đối thủ — theo dõi tiến trình trên timeline.');
 }
 
 // ------------------------------------------------ nhap ca mot bai bao vao
@@ -6685,7 +6939,7 @@ function findSource(i, back) {
     `<label>Từ khoá tìm <span class="hint" style="float:right">${
        SEARCHC && SEARCHC.engine === 'google' ? 'Google · có cả ảnh'
        : extReady() ? 'Google (ext) sẵn sàng · DDG để dự phòng'
-       : 'DuckDuckGo · chỉ link bài'}</span></label>
+       : 'DuckDuckGo · ảnh + video'}</span></label>
      <div style="display:flex;gap:8px">
        <input id="fsq" spellcheck="false" style="flex:1;min-width:0"
               placeholder="tên sự kiện, địa điểm, con số...">
@@ -7087,6 +7341,20 @@ async function rewriteScript(text, art) {
 // con — `"facebook.com" in host` cho `facebook.com.attacker.example` đi qua.
 const FB_DOMAINS = ['facebook.com', 'fb.watch', 'fb.com'];
 
+// Link video nền tảng (TikTok / YouTube) dán vào ô "Lấy bài" sẽ đi cửa
+// "Giải mã video đối thủ" thay vì đọc như bài báo — video không có tiêu đề +
+// nội dung để nhập, mà là thứ để TÌM NGUỒN GỐC bên trong nó.
+const VIDEO_HOSTS = ['tiktok.com', 'youtube.com', 'youtu.be',
+                     'youtube-nocookie.com'];
+
+function isVideoHost(u) {
+  let p;
+  try { p = new URL(String(u || '').trim()); } catch (e) { return false; }
+  if (p.protocol !== 'http:' && p.protocol !== 'https:') return false;
+  const h = p.hostname.toLowerCase().replace(/\.$/, '');
+  return VIDEO_HOSTS.some(d => h === d || h.endsWith('.' + d));
+}
+
 function isFbUrl(u) {
   let p;
   try { p = new URL(String(u || '').trim()); } catch (e) { return false; }
@@ -7256,7 +7524,9 @@ function openArticle(pre, pendName) {
      </div>
      <div class="hint" id="ast" style="margin-top:7px">
        Lấy ảnh, tiêu đề, tên nguồn và nội dung — xem lại rồi mới áp dụng.
-       Link Facebook (bài đăng, video, reel, fb.watch) cũng nhập được.</div>
+       Link Facebook (bài đăng, video, reel, fb.watch) cũng nhập được.
+       Link TikTok / YouTube sẽ tự chuyển sang <b>Giải mã video đối thủ</b>
+       (tìm nguồn gốc bên trong video).</div>
      <div class="prog" id="afbbar" style="display:none;margin-top:9px"><i></i></div>
      <div id="aform" style="display:none;margin-top:15px"></div>`,
     `<span class="sp"></span>
@@ -7299,9 +7569,10 @@ function openArticle(pre, pendName) {
     $('aok').style.display = '';
     const ttsOK = !!(TTS && TTS.ready);
     const aiOK = !!(AI && AI.ready);
-    // Preset rieng cua luong Nhap bai theo yeu cau: Mai Anh, 1.2x, +6 dB.
+    // Moi noi dung tao tu link dung cung giọng nam Thanh; toc do/volume cua
+    // luong Nhap bai van giu rieng nhu truoc.
     // voiceSel tu roi ve mot profile dung duoc neu bo voice nay tam thoi thieu.
-    const articleProfile = voiceSel('vieneu:Mai Anh');
+    const articleProfile = voiceSel('vieneu:Nam Thanh');
     const vopts = !ttsOK ? '' : voiceOptions(articleProfile);
     const canReplace = ttsOK && pend === null && !!cur;
     $('aform').innerHTML =
@@ -7358,8 +7629,8 @@ function openArticle(pre, pendName) {
          <label><input type="checkbox" id="awng" checked> điền vạch nguồn</label>
        </div>
        ${ttsOK ? `
-       <div style="margin-top:12px"><label>Giọng đọc</label>
-         <select id="awprof" style="width:100%">${vopts}</select></div>
+       <div style="margin-top:12px"><label>Giọng đọc · cố định cho nội dung từ link</label>
+         <select id="awprof" style="width:100%" disabled>${vopts}</select></div>
        <div class="voice-create-settings">
          <div><label>Tốc độ đọc</label>
            <div class="knob">
@@ -7479,8 +7750,9 @@ function openArticle(pre, pendName) {
   // thi chu di thang vao content_data.txt roi vao TTS ma khong ai kip doc —
   // do dung la ly do rewriteScript() van de trong tu truoc toi nay.
   //
-  // Hai luot goi chay SONG SONG: moi luot 10-30 giay, chay noi tiep la nguoi
-  // dung ngoi cho gap doi ma khong duoc gi.
+  // Hai luot Gemini PHAI chay tuan tu. Google AI Studio free tier gioi han
+  // RPM; chay song song o day tung tao burst 429 khi luong nhap bai cung dang
+  // dung chung khoa. Server con co khoa + gian nhip de chan cac tab khac.
   function autoRewrite() {
     const st = $('aist'), un = $('aiundo'), rw = $('airw');
     if (!st) return;
@@ -7532,12 +7804,14 @@ function openArticle(pre, pendName) {
           return api('/api/article-rewrite', o);
         }
       };
-      // allSettled chu khong all: mot ben hong thi ben kia VAN duoc dung. Bai
-      // qua dai lam luot loi doc bi cat giua chung la chuyen co that, ma tieu de
-      // thi gan nhu khong bao gio hong.
-      const [rt, rs] = await Promise.allSettled([
-        call('hook', tIn, sIn.slice(0, 1200)),
-        call('script', sIn, tIn)]);
+      // Tuan tu nhung van giu semantics allSettled: hook loi khong duoc ngan
+      // luot script. _gemini_call tren server tu chen 4 giay giua hai request.
+      const settled = async fn => {
+        try { return {status: 'fulfilled', value: await fn()}; }
+        catch (reason) { return {status: 'rejected', reason}; }
+      };
+      const rt = await settled(() => call('hook', tIn, sIn.slice(0, 1200)));
+      const rs = await settled(() => call('script', sIn, tIn));
       if (!$('aist')) return;                 // popup da dong giua chung
       aiBusy(false);
       const bao = [];
@@ -7567,6 +7841,13 @@ function openArticle(pre, pendName) {
     AIPREV = null;
     const url = $('aurl').value.trim();
     if (!url.startsWith('http')) { $('ast').textContent = 'Link không hợp lệ.'; return; }
+    // Link TikTok/YouTube = video đối thủ: vao thang timeline (kieu job Nhap
+    // bai tu Telegram), moi buoc chay realtime tren dock.
+    if (isVideoHost(url)) {
+      closeModal();
+      startCompetitorTimeline(url);
+      return;
+    }
     $('ago').disabled = true;
     $('ast').textContent = 'đang đọc bài...';
     // Link Facebook đi cửa riêng, và bước đọc của nó có thể kéo dài vài phút
@@ -7741,6 +8022,65 @@ function openArticle(pre, pendName) {
         drawAll(); savePlanSoon();
       };
 
+      const expandWebArticleSources = async () => {
+        const voiceTotal = Math.max(0, +(curInfo && curInfo.voice_dur) || VTOTAL || 0);
+        const date = (ART && ART.date) || '';
+        const originalUrl = (ART && ART.url) || url;
+        const sentences = String(text || '').split(/(?<=[.!?])\s+|\s*[;:]\s+/)
+          .map(s => s.trim().split(/\s+/).slice(0, 14).join(' '))
+          .filter(s => s.split(/\s+/).length >= 4);
+        const queries = [...new Set([title, ...sentences].map(s => String(s || '').trim())
+          .filter(Boolean))].slice(0, 7);
+        let total = 0, target = 1, added = 0;
+        toast('Đang tìm thêm source theo bài liên quan...');
+        for (const q of queries.slice(0, 2)) {
+          const r = await api('/api/auto-articles', {method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({folder: cur, q, voice_total: voiceTotal,
+              when: date, original_url: originalUrl, max_articles: 10})});
+          total = +(r.total || total); target = +(r.target || target);
+          added += (r.added || []).length;
+          if (total >= target) break;
+        }
+        if (total < target) {
+          toast(`Mới có ${total}/${target} source — đang tìm theo từng ý...`);
+          for (const q of queries) {
+            const r = await api('/api/auto-sources', {method: 'POST',
+              headers: {'Content-Type': 'application/json'},
+              body: JSON.stringify({folder: cur, q, voice_total: voiceTotal,
+                when: date, strict_recent: false})});
+            total = +(r.total || total); target = +(r.target || target);
+            added += (r.added || []).length;
+            if (total >= target) break;
+          }
+        }
+        // Thieu source thi BAO, khong xoa timeline.
+        //
+        // Cho nay truoc day dat `PLAN = []`, luu, roi `throw`. Cu nem do cat
+        // ngang `finishDeck()` TRUOC `autoTextFromMarks()` va
+        // `/api/article-layout`, nen ket qua khong phai "Canh chinh de trong"
+        // ma la MAT SACH: khong cat canh theo cau voice, khong the chu, khong
+        // mot timestamp nao — dung trieu chung "gui link xong no dung lai,
+        // khong tao timestamp". Va plan rong thi cung khong render duoc.
+        //
+        // Du dinh ban dau ("tha de trong con hon lap anh") van giu, nhung
+        // dien dat bang dung co che da co san cho viec do: canh khong xin
+        // duoc source rieng se mang `need: true` — o do ke soc tren timeline,
+        // `/api/render` tu choi render, va bam vao la mo thang popup tim
+        // source. Nguoi dung giu duoc ca bo cuc theo loi doc va biet chinh
+        // xac con thieu bao nhieu o.
+        if (total < target) {
+          toast(`Mới có ${total}/${target} source độc nhất — những cảnh chưa `
+                + `có hình sẽ là ô đỏ, bấm vào để tìm thêm.`);
+        }
+        if (added) {
+          curInfo = await api('/api/folder?path=' + encodeURIComponent(cur));
+          await loadPlan(true);
+          artMotions(0);
+        }
+        return {total, target, added};
+      };
+
       const finishDeck = async d => {
         const outputs = d.outputs || [];
         const madeVoice = outputs.find(o => o.kind === 'voice');
@@ -7753,6 +8093,11 @@ function openArticle(pre, pendName) {
           // retime() chi dung DO DAI, khong dung danh sach canh lan chuyen dong
           // artMotions() vua dat. Da co canh san thi khong duoc cham toi.
           if (fresh && PLAN.length) retime();
+          // Nut "Lay bai" tren WebUI khong di qua telegram_worker. Tu mo rong
+          // source ngay tai day truoc khi article-layout gan anh vao tung cau.
+          // Neu khong du visual doc nhat thi dung, khong de timeline 7 canh
+          // luan phien 1-2 anh goc nhu mot ket qua da hoan tat.
+          if (fresh && PLAN.length) await expandWebArticleSources();
           // Timeline tra ve la da co san the chu, khong qua buoc duyet ghost.
           nTx = await autoTextFromMarks();
           // Cat lai track Canh chinh + gan source, CA HAI o mot cho: server co
@@ -7830,7 +8175,8 @@ function openArticle(pre, pendName) {
             clearInterval(tick);
             if (entered) {
               releaseArticleJob('done', willVoice ? 'đã tạo voice' : '');
-              await finishDeck(d);
+              try { await finishDeck(d); }
+              catch (e) { toast(e.message); }
             }
           } else if (hong) {
             clearInterval(tick);
@@ -7879,7 +8225,58 @@ function openArticle(pre, pendName) {
 // -------------------------------------------- Home Desktop + tao project
 // Home CHINH LA workspace khi chua mo project, khong phai popup trung gian.
 // Moi lan vao Home quet lai Desktop va ve toan bo project hop le thanh luoi.
-let HOMESEQ = 0;
+let HOMESEQ = 0, HOMETIMER = null;
+
+function homeBusyState(wrap, x) {
+  const lock = x.automation || {}, busy = !!lock.locked;
+  wrap.classList.toggle('automation-busy', busy);
+  const status = wrap.querySelector('.homeautostatus');
+  if (status) {
+    status.hidden = !busy;
+    const stage = String(lock.stage || '').trim();
+    status.innerHTML = busy
+      ? `<i></i><span>Hệ thống đang tạo tự động tin này${stage ? ' · ' + esc(stage) : ''}</span>`
+        + `<b>${Math.max(0, Math.min(100, +lock.progress || 0))}%</b>` : '';
+  }
+  wrap.querySelectorAll('.homeaction').forEach(b => { b.disabled = busy; });
+}
+
+async function pollHomeProjects() {
+  clearTimeout(HOMETIMER);
+  if ($('deckhome').style.display === 'none') return;
+  try {
+    const d = await api('/api/projects');
+    const byPath = new Map((d.items || []).map(x => [x.path, x]));
+    document.querySelectorAll('.homeitem[data-path]').forEach(wrap => {
+      const x = byPath.get(wrap.dataset.path);
+      if (x) homeBusyState(wrap, x);
+    });
+  } catch (e) { /* poll trang thai khong duoc pha trang Home */ }
+  if ($('deckhome').style.display !== 'none')
+    HOMETIMER = setTimeout(pollHomeProjects, 1800);
+}
+
+async function openHomeCapCut(x, btn) {
+  btn.disabled = true; btn.classList.add('working');
+  try {
+    const r = await api('/api/capcut-open-project', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({folder: x.path})});
+    toast(r.message || 'Đã mở CapCut.');
+    if (r.restart_required && confirm(
+        'CapCut đang chạy nên chưa nạp project mới.\n\nKhởi động lại CapCut ngay?')) {
+      const rr = await api('/api/capcut-restart', {method: 'POST',
+        headers: {'Content-Type': 'application/json'}, body: '{}'});
+      toast(rr.message || 'Đã khởi động lại CapCut.');
+    }
+  } catch (e) {
+    alert('Không mở được project trong CapCut:\n' + e.message);
+  } finally {
+    btn.classList.remove('working');
+    const wrap = btn.closest('.homeitem');
+    btn.disabled = !!(wrap && wrap.classList.contains('automation-busy'));
+  }
+}
 
 function homePreview(x) {
   const p = x.preview;
@@ -7892,6 +8289,7 @@ function homePreview(x) {
 
 async function loadHomeProjects() {
   if (PUBLIC_WEB) return;
+  clearTimeout(HOMETIMER);
   const seq = ++HOMESEQ, box = $('homeprojects');
   $('homecount').textContent = 'đang quét…';
   $('deckinfo').textContent = '';
@@ -7911,13 +8309,15 @@ async function loadHomeProjects() {
     items.forEach(x => {
       const wrap = document.createElement('div');
       wrap.className = 'homeitem';
+      wrap.dataset.path = x.path;
       const b = document.createElement('button');
       b.className = 'homecard';
       b.title = x.path;
       b.setAttribute('aria-label', 'Mở project ' + x.name);
       const dur = x.duration > 0 ? fmtT(x.duration, 1) : 'mới';
       b.innerHTML = `<div class="homepreview">${homePreview(x)}
-          <span class="homeduration">${esc(dur)}</span></div>
+          <span class="homeduration">${esc(dur)}</span>
+          <span class="homeautostatus" hidden></span></div>
         <div class="homecardbody"><span class="homename">${esc(x.name)}</span>
           <span class="homepath">Desktop / ${esc(x.relative)}</span>
           <span class="homemeta">${x.scenes || 0} cảnh</span></div>`;
@@ -7932,14 +8332,38 @@ async function loadHomeProjects() {
         }
       };
       const del = document.createElement('button');
-      del.className = 'homedel';
+      del.className = 'homeaction homedel';
       del.title = 'Xoá project “' + x.name + '” khỏi Desktop';
       del.setAttribute('aria-label', 'Xoá project ' + x.name);
       del.innerHTML = ic('trash', 'sm');
       del.onclick = () => delProject(x, del, b);
-      wrap.append(b, del);
+      const cap = document.createElement('button');
+      cap.className = 'homeaction homecapcut';
+      cap.title = 'Chỉnh sửa “' + x.name + '” bằng CapCut';
+      cap.setAttribute('aria-label', 'Chỉnh sửa bằng CapCut ' + x.name);
+      cap.innerHTML = ic('capcut', 'sm');
+      cap.onclick = () => openHomeCapCut(x, cap);
+      wrap.append(b, cap, del);
+      // Che do "Tu dong tao video" chay xong thi ket qua nam ngay trong
+      // folder. Khong co nut nay thi phai mo project ra roi tim file — trong
+      // khi thu nguoi dung muon lam ngay la XEM no.
+      if (x.video && x.video.path) {
+        const play = document.createElement('button');
+        play.className = 'homeaction homevideo';
+        play.title = 'Xem video đã tạo: ' + x.video.name;
+        play.setAttribute('aria-label', 'Xem video đã tạo của ' + x.name);
+        play.innerHTML = ic('play', 'sm');
+        play.onclick = e => {
+          e.stopPropagation();          // dung mo ca project
+          window.open('/api/file?path=' + encodeURIComponent(x.video.path),
+                      '_blank');
+        };
+        wrap.append(play);
+      }
+      homeBusyState(wrap, x);
       box.appendChild(wrap);
     });
+    HOMETIMER = setTimeout(pollHomeProjects, 1800);
   } catch (e) {
     if (seq === HOMESEQ) {
       $('homecount').textContent = 'lỗi';
@@ -7961,7 +8385,7 @@ async function delProject(x, del, card) {
   try {
     await api('/api/project-delete', {method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({name: x.name})});
+      body: JSON.stringify({path: x.path})});
   } catch (e) {
     del.disabled = false; card.disabled = false;
     card.classList.remove('loading');
@@ -8018,12 +8442,116 @@ async function newProject(name) {
 
 // O link tren thanh nav: doc bai TRUOC roi mo popup xem lai. Doc truoc vi ten
 // bai chinh la ten folder — chua doc thi chua biet dat ten project la gi.
+// ---------------------------------------- Che do "Tu dong tao video"
+// Mot cong tac, mot duong. Bat len thi ca ba loai link (bao / Facebook /
+// video doi thu) deu di qua DUNG MOT endpoint `/api/automation/import-url`
+// — cung endpoint ma Hermes/Telegram goi qua `bin/make-tiktok-api build-url`.
+// Khong co pipeline rieng cho tung ben: sua mot cho la ca hai cung doi.
+const AUTOKEY = 'mtk.autovideo';
+let AUTOVIDEO = false;
+
+function autoApply() {
+  document.body.classList.toggle('autovideo', AUTOVIDEO);
+  const box = $('autotoggle'), btn = $('navgo');
+  if (box) box.checked = AUTOVIDEO;
+  if (btn) {
+    btn.textContent = AUTOVIDEO ? 'Tạo video' : 'Lấy bài';
+    btn.title = AUTOVIDEO
+      ? 'Dán link → tự chạy hết pipeline và render ra video'
+      : 'Đọc bài từ link rồi tạo project mới';
+  }
+  const inp = $('navurl');
+  if (inp) inp.placeholder = AUTOVIDEO
+    ? 'Dán link báo / Facebook / TikTok rồi Enter…'
+    : 'Dán link bài viết rồi Enter…';
+}
+
+function autoInit() {
+  try { AUTOVIDEO = localStorage.getItem(AUTOKEY) === '1'; } catch (e) {}
+  const box = $('autotoggle');
+  if (box) box.onchange = () => {
+    AUTOVIDEO = !!box.checked;
+    try { localStorage.setItem(AUTOKEY, AUTOVIDEO ? '1' : '0'); } catch (e) {}
+    autoApply();
+    toast(AUTOVIDEO
+      ? 'Đã bật tự động tạo video — dán link là chạy hết pipeline.'
+      : 'Đã tắt tự động tạo video — quay lại xem trước từng bước.');
+  };
+  autoApply();
+}
+
+// Mot lan chay tu dong. Job song o SERVER nen dong tab giua chung khong giet
+// no; vong hoi nay chi la cho de bao tien do.
+async function autoCreate(url) {
+  const btn = $('navgo');
+  btn.disabled = true;
+  const started = await api('/api/automation/import-url', {method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({url, render: true})});
+  $('navurl').value = '';
+  const kindLabel = {article: 'bài báo', facebook: 'bài Facebook',
+                     video: 'video đối thủ'}[started.link_kind] || 'link';
+  toast(`Đang tự động tạo video từ ${kindLabel}… có thể mất vài phút.`);
+  setDockStatus('đang tạo tự động', 'run', 'Hệ thống đang chạy pipeline tự động');
+  let miss = 0;
+  for (;;) {
+    await new Promise(r => setTimeout(r, 3000));
+    let d;
+    try { d = await api('/api/job?id=' + encodeURIComponent(started.id)); }
+    catch (e) {
+      // Mot nhip hoi hong (mang chop nhoang) khong dang bo ca lan chay.
+      if (++miss < 8) continue;
+      throw e;
+    }
+    miss = 0;
+    if (d.folder) setDockStatus(`đang tạo · ${d.progress || 0}%`, 'run',
+                                (d.log || []).slice(-1)[0] || '');
+    if (d.status === 'error') throw new Error((d.log || []).slice(-1)[0]
+                                              || 'pipeline thất bại');
+    if (d.status === 'cancelled') { toast('Đã huỷ.'); return; }
+    if (d.status === 'done') {
+      btn.disabled = false;
+      autoDone(d);
+      return;
+    }
+  }
+}
+
+// Xong thi MO THANG project ra, va noi ro co video hay khong. Nguoi dung bam
+// mot cai va di lam viec khac — quay lai phai thay ngay ket qua.
+function autoDone(d) {
+  setDockStatus(null);
+  const folder = d.folder || '';
+  const video = d.video || '';
+  if (video) {
+    toast(`Đã tạo xong video trong “${base(folder)}” — bấm biểu tượng ▶ trên `
+          + `thẻ project ở Home để xem.`);
+  } else {
+    toast(`Đã dựng xong project “${base(folder)}” (chưa render được video — `
+          + `mở ra bấm Tạo clip).`);
+  }
+  if (folder) select(folder).catch(e => toast('Không mở được project: ' + e.message));
+  else showHome();
+}
+
 async function navFetch() {
   const url = $('navurl').value.trim();
   if (!url.startsWith('http')) {
     alert('Dán link bài viết vào ô đó trước (bắt đầu bằng http).'); return;
   }
   const btn = $('navgo'), lbl = btn.textContent;
+  // Cong tac "Tu dong tao video" bat: BA loai link deu di chung mot duong,
+  // khong con re nhanh Facebook / video doi thu o day nua.
+  if (AUTOVIDEO) {
+    try { await autoCreate(url); }
+    catch (e) {
+      setDockStatus(null);
+      btn.disabled = false;
+      toast('Tự động tạo video thất bại: ' + e.message);
+    }
+    btn.disabled = false; btn.textContent = lbl;
+    return;
+  }
   // Link Facebook: KHÔNG đọc trước ở đây. Bước đọc của nó có thể mất vài phút
   // (tải video, nghe, xem hình) và phải huỷ được — mà nút Huỷ và thanh tiến
   // độ thì nằm trong popup. Nên mở popup rồi để chính nó chạy bước đọc.
@@ -8044,6 +8572,13 @@ async function navFetch() {
     openArticle(null, moiFb ? '' : null);
     const box = $('aurl');
     if (box) { box.value = url; $('ago').click(); }
+    return;
+  }
+  // Link TikTok/YouTube = video đối thủ: vào thẳng timeline (kieu job Nhap
+  // bai tu Telegram), moi buoc chay realtime tren dock.
+  if (isVideoHost(url)) {
+    $('navurl').value = '';
+    startCompetitorTimeline(url);
     return;
   }
   btn.disabled = true; btn.textContent = 'đang đọc...';
@@ -9043,13 +9578,40 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && VSEL && !$('mask')) { e.preventDefault(); vselExit(); }
 });
 
+// Khoa o MOT cong chung, khong dua vao danh sach CSS tung panel: UI them nut
+// moi sau nay cung khong duoc lot. Chi ba thao tac chi-de-xem con hoat dong:
+// ve Home, phat/dung preview, va xem toan man hinh.
+const AUTO_VIEW_ONLY = '#workhome,#tlplay,#pvfs';
+function automationViewTarget(t) {
+  return t && t.closest && t.closest(AUTO_VIEW_ONLY);
+}
+function blockAutomationPointer(e) {
+  if (!AUTLOCK || !$('deckwrap')?.contains(e.target) || automationViewTarget(e.target)) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+}
+['pointerdown','mousedown','touchstart','click','dblclick','contextmenu',
+ 'dragstart','dragover','drop','change','input','beforeinput'].forEach(type =>
+  document.addEventListener(type, blockAutomationPointer, {capture:true, passive:false}));
+document.addEventListener('keydown', e => {
+  if (!AUTLOCK || automationViewTarget(e.target)) return;
+  const deck = $('p-deck'), inside = deck && deck.contains(e.target);
+  if (!inside && !(deck && deck.matches(':hover'))) return;
+  if (e.code === 'Space' || e.key === 'Escape' || e.key === 'Tab') return;
+  const k = (e.key || '').toLowerCase();
+  const editKey = ['arrowleft','arrowright','arrowup','arrowdown','delete',
+                   'backspace','enter'].includes(k)
+    || ((e.ctrlKey || e.metaKey) && ['c','v','x','z'].includes(k))
+    || e.target.matches?.('input,textarea,select,[contenteditable="true"]');
+  if (editKey) { e.preventDefault(); e.stopImmediatePropagation(); }
+}, true);
+
 // Ctrl/Cmd + C / V = chep / dan ca clip. deckKey() da chan khi tieu diem nam
 // trong o nhap, nen khong gianh mat Ctrl+C cua nguoi dang boi chu.
 document.addEventListener('keydown', e => {
   const k = (e.key || '').toLowerCase();
   if (k !== 'c' && k !== 'v') return;
   if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
-  if (!deckKey(e)) return;
+  if (AUTLOCK || !deckKey(e)) return;
   if (k === 'c' ? copyClips() : pasteClips()) e.preventDefault();
 });
 
@@ -9057,7 +9619,7 @@ document.addEventListener('keydown', e => {
 document.addEventListener('keydown', e => {
   if (e.key !== 'Delete' && e.key !== 'Backspace') return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
-  if (!deckKey(e)) return;
+  if (AUTLOCK || !deckKey(e)) return;
   e.preventDefault();
   delSel();
 });
@@ -9067,7 +9629,7 @@ document.addEventListener('keydown', e => {
 document.addEventListener('keydown', e => {
   if ((e.key || '').toLowerCase() !== 'z') return;
   if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
-  if (!deckKey(e)) return;
+  if (AUTLOCK || !deckKey(e)) return;
   e.preventDefault();
   if (!undo()) toast('Không còn bước nào để hoàn tác');
 });
@@ -9279,11 +9841,13 @@ function paintDeck(D, i, u, bgOn, editable) {
     bg.classList.toggle('plain', bgOn);
     if (isVid) {
       img.style.display = 'none'; vid.style.display = '';
-      if (!vid.src.includes(encodeURIComponent(s.src))) {
+      const wanted = srcURL(s.src);
+      if (vid.dataset.p !== wanted) {
         // Cung ly do voi img.onload ben duoi: panPlace() can videoWidth, ma
         // frame nay metadata chua ve.
+        vid.pause(); vid.dataset.p = wanted;
         vid.onloadedmetadata = () => paintStage(PVT);
-        vid.src = srcURL(s.src);
+        vid.src = wanted; vid.load();
       }
       bg.style.backgroundImage = (!custom && mv.fill) ? 'none' : (ownBg || 'none');
       // Khong co anh Nen rieng: nhan chinh video thanh mot lop muted, cover +
@@ -9292,7 +9856,10 @@ function paintDeck(D, i, u, bgOn, editable) {
         bgv.style.display = 'none'; bgv.pause();
       } else {
         bgv.style.display = 'block';
-        if (!bgv.src.includes(encodeURIComponent(s.src))) bgv.src = srcURL(s.src);
+        if (bgv.dataset.p !== wanted) {
+          bgv.pause(); bgv.dataset.p = wanted;
+          bgv.src = wanted; bgv.load();
+        }
       }
     } else {
       bgv.style.display = 'none'; bgv.pause();
@@ -9773,6 +10340,7 @@ function updateBar() {
   const empty = !cur || !hasAnyLayer();
   $('go').disabled = empty || !!jobId || !!JOB_KIND;
   $('go').title = empty ? 'Thêm ít nhất một clip vào bất kỳ layer nào' : '';
+  $('capcut').disabled = empty || !!jobId || !!JOB_KIND;
   paintJobUi();
 }
 
@@ -9856,6 +10424,50 @@ async function render(folders, withHook) {
   }
 }
 
+// Khong dong bo nen va khong tao draft khi autosave. Chi nut nay gui snapshot
+// dang nhin sang server; server tu dung lai draft cu neu hash y het, con
+// timeline da doi thi tao BAN MOI de khong ghi de effect/keyframe nguoi dung
+// da them trong CapCut.
+async function editInCapCut() {
+  if (!cur || !hasAnyLayer()) return;
+  const btn = $('capcut');
+  btn.disabled = true;
+  btn.classList.add('working');
+  const old = btn.textContent;
+  btn.textContent = 'đang chuẩn bị…';
+  setDockStatus('đang tạo bản CapCut', 'running');
+  try {
+    const r = await api('/api/capcut-open', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(planDoc())});
+    // Request nay da ghi cung snapshot xuong _plan.json, khong can ban them
+    // mot autosave giong het ngay sau do.
+    savePend = false; clearTimeout(saveTimer);
+    setDockStatus(r.created ? 'đã tạo bản CapCut' : 'đã mở bản CapCut', 'done',
+                  r.name || '');
+    toast(r.message || 'Đã mở CapCut.');
+    // CapCut chi doc root_meta_info luc khoi dong. `open -a` tren mot app dang
+    // chay chi focus cua so cu, nen draft moi khong the xuat hien. Hoi ro truoc
+    // khi gui Apple Event quit; CapCut van tu hoi luu neu co sua doi dang do.
+    if (r.restart_required && confirm(
+        'CapCut đã chạy trước khi project mới được tạo nên chưa nạp danh sách mới.\n\n'
+        + 'Khởi động lại CapCut ngay? CapCut sẽ hỏi lưu nếu đang có thay đổi.')) {
+      btn.textContent = 'đang khởi động lại…';
+      const rr = await api('/api/capcut-restart', {method: 'POST',
+        headers: {'Content-Type': 'application/json'}, body: '{}'});
+      setDockStatus('đã khởi động lại CapCut', 'done', r.name || '');
+      toast(rr.message || 'Đã khởi động lại CapCut.');
+    }
+  } catch (e) {
+    setDockStatus('lỗi CapCut', 'error', e.message);
+    alert('Không mở được project trong CapCut:\n' + e.message);
+  } finally {
+    btn.classList.remove('working');
+    btn.textContent = old;
+    updateBar();
+  }
+}
+
 async function poll() {
   if (!jobId) return;
   let j;
@@ -9873,10 +10485,20 @@ async function poll() {
   JOB_KIND = jobKind(j) || JOB_KIND;
   JOB_FOLDER = j.folder || JOB_FOLDER;
   JOB_PROGRESS = jobProgress(j);
-  setDockStatus(j.status === 'queued'
-    ? 'đang chờ' : (isTtsJob(JOB_KIND) ? 'đang tạo voice' : 'đang tạo clip'),
-    'running');
+  const curStep = (j.log || []).slice(-1)[0] || '';
+  const statusText = j.status === 'queued' ? 'đang chờ'
+    : JOB_KIND === 'competitor' ? 'đang gỡ video đối thủ'
+    : (isTtsJob(JOB_KIND) ? 'đang tạo voice' : 'đang tạo clip');
+  setDockStatus(statusText, 'running', curStep);
   updateBar();
+  // Job giai ma doi thu: khi server da import xong video (media_done), nap plan
+  // de thay video len CANH CHINH ngay — khong doi den khi job xong.
+  if (JOB_KIND === 'competitor' && j.media_done && !COMP_ENTERED && cur === JOB_FOLDER
+      && curInfo) {
+    COMP_ENTERED = true;
+    await loadPlan(true);
+    drawAll();
+  }
   if (j.status !== 'running' && j.status !== 'queued') {
     const kind = JOB_KIND, folder = JOB_FOLDER;
     const tail = (j.log || []).slice(-1)[0] || '';
@@ -9887,6 +10509,12 @@ async function poll() {
       setRenderOutput(j.outputs[j.outputs.length - 1], jobId);
     clearInterval(timer); timer = null; jobId = null;
     finishJobUi(j.status, tail);
+    if (kind === 'competitor' && cur === folder) {
+      // Giai ma doi thu: job da cat doan thua + tao voice xong — tai lai toan
+      // bo timeline (canh chinh, voice, hook) de hien dung ket qua.
+      await refreshProject();
+      peekHints();
+    }
     if (stale) {
       setRenderOutput(null);
       setDockStatus('cần tạo lại', 'stale',
@@ -9929,6 +10557,7 @@ async function reattachJob() {
 }
 
 $('go').onclick = () => render([cur], true);
+$('capcut').onclick = editInCapCut;
 $('reveal').onclick = revealRender;
 $('deckrefresh').onclick = () => cur ? refreshProject() : loadHomeProjects();
 $('workhome').onclick = showHome;
@@ -9943,6 +10572,7 @@ $('newproj').onclick = () => newProject('');
 $('homeNew').onclick = () => newProject('');
 $('homebtn').onclick = showHome;
 $('navgo').onclick = navFetch;
+autoInit();
 $('navurl').onkeydown = e => { if (e.key === 'Enter') navFetch(); };
 // "Tinh lai timing" = chia deu lai do dai cua DUNG NHUNG CANH DANG CO tren
 // timeline. Truoc day no goi loadPlan(true), tuc dung lai plan tu dau bang
@@ -10284,13 +10914,14 @@ api('/api/init').then(d => {
   YTDLP = !!d.ytdlp;
   FBC = d.facebook || {ready: false, why: 'server không trả trạng thái'};
   CUTOUT = d.cutout || {ready: false, why: 'server không trả trạng thái'};
-  SEARCHC = d.search || {engine: 'ddg', label: 'DuckDuckGo', images: false};
+  SEARCHC = d.search || {engine: 'ddg', label: 'DuckDuckGo', images: true};
   EXTC = d.ext || {ready: false, why: 'chưa thấy extension'};
   EXTS = d.exts || {img: [], vid: [], aud: []};
   START_PATH = d.start;
   PUBLIC_WEB = !!d.public;
   DESKTOP_PATH = d.desktop || '';
   document.body.classList.toggle('public-web', PUBLIC_WEB);
+  $('capcut').style.display = PUBLIC_WEB ? 'none' : '';
   updateProjectCreateUI();
   if (PUBLIC_WEB) loadPublicRoute();
   else {
