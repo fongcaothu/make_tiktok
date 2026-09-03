@@ -3061,15 +3061,16 @@ def ai_rewrite(text, title="", site="", kind="script", max_chars=0):
         ctx.append(f"Bai nay QUA DAI: hay tom tat con khoang {target} ky tu.")
     else:
         target = max(80, int(n * .8))
+        ctx.append(f"Hay viet gon trong khoang {target} ky tu; tuyet doi khong "
+                   f"vuot qua {n} ky tu cua ban goc.")
     if max_chars and target > max_chars:
         # Bai dai bao nhieu thi loi doc van phai vua mot video tin: nguoi xem
-        # bo di truoc khi nghe het, va do la ly do co tran nay.
+        # bo di truoc khi nghe het, va do la ly do co tran nay. Dong nay noi
+        # SAU hai nhanh tren nen no la rang buoc gan nhat model doc duoc.
         target = max(80, int(max_chars))
         ctx.append(f"Video chi dai khoang {AUTO_VOICE_SECONDS} giay, nen loi doc "
                    f"KHONG duoc vuot qua {target} ky tu du bai goc dai hon nhieu. "
                    "Chon nhung y quan trong nhat, bo phan phu.")
-        ctx.append(f"Hay viet gon trong khoang {target} ky tu; tuyet doi khong "
-                   f"vuot qua {n} ky tu cua ban goc.")
     ctx.append("Noi dung goc:\n\n" + text)
     # Dat lai chot SAU bai goc de prompt dai van giu duoc cac rang buoc gan nhat.
     # cuoi; neu noi dung goc la dong cuoi no hay bat chuoc van phong va quen ca
