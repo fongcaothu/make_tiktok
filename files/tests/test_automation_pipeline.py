@@ -820,5 +820,49 @@ class JobStepReportTest(unittest.TestCase):
         self.assertIn('job["area"] = area', block)
 
 
+class PendingCardTest(unittest.TestCase):
+    """Job da chay nhung CHUA co folder van phai hien tren Home.
+
+    Folder chi ra doi o `new_project()`, tuc sau khi doc bai va sau CA HAI
+    luot AI viet lai — cham nhat la vai chuc giay. Truoc day trong khoang do
+    Home khong ve gi ca, nen bam "Tạo video" xong nguoi dung nhin mot luoi
+    rong va tuong link bi nuot.
+    """
+
+    def test_running_job_without_folder_is_reported(self):
+        job = {"status": "running", "kind": "article", "folders": [],
+               "stage": "Đang đọc bài", "area": "source", "progress": 3,
+               "link_kind": "article"}
+        with mock.patch.dict(webui.JOBS, {"j1": job}, clear=True):
+            rows = webui.pending_automation_jobs()
+        self.assertEqual(1, len(rows))
+        self.assertEqual("Đang đọc bài", rows[0]["stage"])
+        self.assertEqual("article", rows[0]["link_kind"])
+
+    def test_job_with_a_folder_is_not_reported_twice(self):
+        """Da co folder thi no nam trong `items` roi — ve them la nhan doi."""
+        job = {"status": "running", "kind": "article",
+               "folders": ["/Users/m/Desktop/x"], "progress": 40}
+        with mock.patch.dict(webui.JOBS, {"j1": job}, clear=True):
+            self.assertEqual([], webui.pending_automation_jobs())
+
+    def test_finished_job_disappears(self):
+        for status in ("done", "error", "cancelled"):
+            job = {"status": status, "kind": "article", "folders": []}
+            with mock.patch.dict(webui.JOBS, {"j1": job}, clear=True):
+                self.assertEqual([], webui.pending_automation_jobs(), status)
+
+    def test_render_job_is_not_a_pending_project(self):
+        job = {"status": "running", "kind": "render", "folders": []}
+        with mock.patch.dict(webui.JOBS, {"j1": job}, clear=True):
+            self.assertEqual([], webui.pending_automation_jobs())
+
+    def test_home_draws_the_pending_card(self):
+        app_js = (ROOT / "files" / "web" / "static" / "app.js").read_text("utf-8")
+        self.assertIn("function paintPendingCards", app_js)
+        self.assertIn("paintPendingCards(d.pending)", app_js)
+        self.assertIn('homeitem[data-job]', app_js)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

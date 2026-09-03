@@ -7046,6 +7046,28 @@ def run_import_url_job(job_id, url, render=False):
             automation_lock_release(folder, lock_token)
 
 
+def pending_automation_jobs():
+    """Job tu dong dang chay ma CHUA co folder — de Home ve mot the cho.
+
+    Chi tra ve job chua co folder: job da co folder thi da nam trong
+    `desktop_project_list()` roi, ve them mot the nua la nhan doi.
+    """
+    out = []
+    with JOBS_LOCK:
+        for jid, job in JOBS.items():
+            if job.get("status") not in ("queued", "running"):
+                continue
+            if job.get("kind") not in ("article", "competitor"):
+                continue
+            if (job.get("folders") or [None])[0]:
+                continue
+            out.append({"id": jid, "kind": job.get("kind"),
+                        "link_kind": job.get("link_kind") or "",
+                        "stage": job.get("stage") or "Đang chuẩn bị",
+                        "progress": int(job.get("progress") or 0)})
+    return out
+
+
 def queue_import_url(url, render=False):
     """Mot cua vao duy nhat cua che do "Tu dong tao video".
 
@@ -9968,8 +9990,15 @@ class Handler(BaseHTTPRequestHandler):
                 # Desktop. Public route chi mo dung project co ten trong URL.
                 if self.is_public():
                     return self.send_json({"error": "khong kha dung o public"}, 403)
+                # `pending`: job tu dong DA CHAY nhung chua co folder. Folder
+                # chi ra doi o `new_project()`, tuc sau khi doc bai va sau CA
+                # HAI luot AI viet lai — cham nhat la vai chuc giay. Trong
+                # khoang do man hinh Home khong co gi de ve, nen bam "Tao
+                # video" xong nguoi dung ngoi nhin mot luoi rong va tuong link
+                # bi nuot.
                 return self.send_json({"desktop": str((HOME / "Desktop").resolve()),
-                                       "items": desktop_project_list()})
+                                       "items": desktop_project_list(),
+                                       "pending": pending_automation_jobs()})
             if u.path == "/api/project-open":
                 name = (q.get("name") or "").strip()
                 desktop = (HOME / "Desktop").resolve()

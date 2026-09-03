@@ -8228,6 +8228,46 @@ function homeBusyState(wrap, x) {
   wrap.querySelectorAll('.homeaction').forEach(b => { b.disabled = busy; });
 }
 
+// The CHO cho job tu dong chua kip tao folder.
+//
+// Folder chi ra doi o `new_project()`, tuc sau khi doc bai va sau CA HAI luot
+// AI viet lai. Truoc day trong khoang do Home khong ve gi ca: bam "Tạo video"
+// xong la mot luoi rong, khong the biet link da vao hay bi nuot.
+function paintPendingCards(rows) {
+  const box = $('homeprojects');
+  if (!box) return;
+  const want = new Map((rows || []).map(x => [x.id, x]));
+  box.querySelectorAll('.homeitem[data-job]').forEach(el => {
+    if (!want.has(el.dataset.job)) el.remove();
+  });
+  // Luoi dang trong (chua co project nao) thi bo dong "chua co project" di,
+  // khong thi the cho nam lac long ben duoi mot cau noi khong con dung.
+  if (want.size) {
+    const empty = box.querySelector('.homeempty');
+    if (empty) empty.remove();
+  }
+  want.forEach((x, id) => {
+    let el = box.querySelector(`.homeitem[data-job="${id}"]`);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'homeitem automation-busy';
+      el.dataset.job = id;
+      el.innerHTML = `<div class="homecard pendingcard"><div class="homepreview">
+          <span class="homeautostatus"></span></div>
+        <div class="homecardbody"><span class="homename">Đang tạo tự động…</span>
+          <span class="homepath">chưa tạo project</span>
+          <span class="homemeta"></span></div></div>`;
+      box.prepend(el);
+    }
+    const pct = Math.max(0, Math.min(100, +x.progress || 0));
+    el.querySelector('.homeautostatus').innerHTML =
+      `<i></i><span>${esc(x.stage || 'Đang chuẩn bị')}</span><b>${pct}%</b>`;
+    el.querySelector('.homemeta').textContent =
+      x.link_kind === 'video' ? 'video đối thủ'
+      : x.link_kind === 'facebook' ? 'bài Facebook' : 'bài báo';
+  });
+}
+
 async function pollHomeProjects() {
   clearTimeout(HOMETIMER);
   if ($('deckhome').style.display === 'none') return;
@@ -8238,6 +8278,11 @@ async function pollHomeProjects() {
       const x = byPath.get(wrap.dataset.path);
       if (x) homeBusyState(wrap, x);
     });
+    // Job vua tao xong folder: no roi khoi `pending` va vao `items`, nen phai
+    // quet lai ca luoi de the that thay cho the cho.
+    const had = document.querySelectorAll('.homeitem[data-job]').length;
+    paintPendingCards(d.pending);
+    if (had && !(d.pending || []).length) return loadHomeProjects();
   } catch (e) { /* poll trang thai khong duoc pha trang Home */ }
   if ($('deckhome').style.display !== 'none')
     HOMETIMER = setTimeout(pollHomeProjects, 1800);
@@ -8290,6 +8335,7 @@ async function loadHomeProjects() {
     if (!items.length) {
       box.innerHTML = `<div class="homeempty"><div>Chưa có project nào trên Desktop.<br>
         Bấm “+ Tạo project” để bắt đầu.</div></div>`;
+      paintPendingCards(d.pending);
       return;
     }
     box.innerHTML = '';

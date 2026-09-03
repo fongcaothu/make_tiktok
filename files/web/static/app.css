@@ -1754,6 +1754,13 @@
   .homeitem.automation-busy .homepreview img,
   .homeitem.automation-busy .homepreview video{filter:saturate(.7) brightness(.62)}
   .homeitem.automation-busy .homeduration{display:none}
+  /* The CHO: job tu dong da chay nhung chua tao folder nen chua co gi de mo.
+     Dung chung khung voi the that de luoi khong nhay chieu cao khi no doi
+     thanh project, nhung khong bam duoc va khong sang len khi ro chuot. */
+  .homecard.pendingcard{cursor:default;opacity:.9}
+  .homecard.pendingcard:hover{border-color:rgba(255,255,255,.075)!important;
+    box-shadow:0 13px 34px rgba(0,0,0,.18)}
+  .homecard.pendingcard .homename{color:var(--ice)}
   .homeautostatus{position:absolute;z-index:3;left:9px;right:9px;bottom:9px;
     min-height:30px;padding:6px 8px;display:grid;grid-template-columns:auto minmax(0,1fr) auto;
     align-items:center;gap:7px;border-radius:9px;background:rgba(7,11,14,.82);
