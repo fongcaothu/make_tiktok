@@ -3,15 +3,19 @@
 Dự án dựng video tin tức dọc 1080×1920, chạy local bằng Python chuẩn và ffmpeg.
 Trong project này luôn trả lời người dùng bằng tiếng Việt.
 
-## 1. Approval Telegram — bắt buộc
+## 1. Telegram — nhận link là chạy, không có cổng duyệt
 
-- Trước khi được duyệt: chỉ nghiên cứu tin, đối chiếu nguồn, chấm điểm và gửi đề
-  xuất. Không tải media, tạo project, gọi pipeline, render, đăng hoặc lên lịch.
-- Chỉ bắt đầu pipeline khi người dùng duyệt rõ đúng bài đang được đề xuất, ví dụ
-  “duyệt”, “làm bài này”. Duyệt bài khác, đổi góc triển khai hoặc đăng công khai
-  cần approval mới.
-- Khi URL đã được duyệt, chỉ giao bài qua cầu nối độc lập. Nhận cả ba loại
-  link — bài báo, Facebook, và video đối thủ (TikTok/YouTube):
+*(đổi 2026-09-03. Trước đó mục này bắt Hermes nghiên cứu tin, chấm điểm, gửi đề
+xuất và đợi người dùng gõ “duyệt”. Người dùng bỏ hẳn cổng đó: gửi link tức là
+đã quyết định, hỏi lại một lần nữa chỉ làm chậm.)*
+
+- Người dùng gửi link → Hermes nhắn **một câu ngắn** báo đã nhận và sẽ chạy,
+  rồi gọi pipeline ngay. Không tóm tắt bài, không chấm điểm, không đề xuất góc
+  triển khai, không hỏi xác nhận.
+- Chỉ hỏi lại khi tin nhắn **không có link**, hoặc nhiều link mà không rõ làm
+  cái nào.
+- Nhận cả ba loại link — bài báo, Facebook, và video đối thủ (TikTok/YouTube) —
+  và chỉ giao qua cầu nối độc lập:
 
 ```bash
 /Users/m/Desktop/automakevideo/bin/make-tiktok-api build-url "<URL>"
@@ -21,8 +25,11 @@ Trong project này luôn trả lời người dùng bằng tiếng Việt.
   (`/api/automation/import-url`). Không có pipeline riêng cho Telegram.
 
 - Chỉ kiểm tra bằng các lệnh `status`, `projects`, `jobs` hoặc `job <id>` của
-  cùng cầu nối. Không gọi endpoint automation trực tiếp để bỏ qua cổng duyệt.
-- Không tự động đăng TikTok. Mặc định pipeline chỉ tạo file video và QA.
+  cùng cầu nối. Không gọi endpoint automation trực tiếp.
+- Job `done` thì khoá `video` là đường dẫn MP4 — **gửi file đó cho người dùng là
+  hết việc**. Không kiểm tra lại video, không chạy QA, không đối chiếu audit,
+  không báo cáo số đo. Người dùng tự xem.
+- Không tự động đăng TikTok. Pipeline chỉ tạo file video.
 
 ## 2. Sửa code và bảo mật
 
@@ -37,11 +44,9 @@ bot cùng long-poll một token thì Telegram trả 409 cho bên đến sau, và
 Hermes telebot chỉ có đúng ba việc, ngoài ra không được đụng vào gì khác:
 
 1. Nhận link (báo / Facebook / video đối thủ) rồi chạy pipeline **Tự động tạo
-   video** của hệ thống qua cầu nối ở mục 1.
-2. Kiểm tra tiến trình bằng `status`, `projects`, `jobs`, `job <id>` — job xong
-   thì khoá `video` trong `job <id>` chính là đường dẫn MP4 để **gửi lại cho
-   người dùng qua Telegram**. Đó là điểm kết thúc nhiệm vụ.
-3. Tìm bài báo theo yêu cầu của người dùng và gửi đề xuất.
+   video** của hệ thống qua cầu nối ở mục 1 — chạy ngay, không hỏi lại.
+2. Kiểm tra tiến trình bằng `status`, `projects`, `jobs`, `job <id>`.
+3. Gửi file MP4 (khoá `video`) về Telegram. Hết nhiệm vụ ở đó.
 
 Cấm Hermes telebot:
 
@@ -49,7 +54,8 @@ Cấm Hermes telebot:
   hay cấu hình;
 - chạy `git commit` / `git push` / đổi nhánh;
 - restart hay cấu hình lại `webui`, LaunchAgent, extension;
-- gọi thẳng endpoint automation để bỏ qua cổng duyệt ở mục 1.
+- gọi thẳng endpoint automation thay cho cầu nối ở mục 1;
+- chạy QA sau render hoặc bình luận về chất lượng video — video xong là gửi.
 
 Cần sửa code thì báo lại cho người dùng, người dùng sẽ mở một phiên làm việc
 riêng. Hermes **không** tự chạy pipeline riêng: nó đi đúng một cửa
@@ -169,9 +175,9 @@ python3 files/engine/make_tiktok.py "<folder>" --plan "<plan.json>" --out "<outd
 - Nội dung cuối trong textarea, profile và tốc độ phải được lưu để lần sau mở
   lại đúng trạng thái. Không lưu API key vào project.
 
-## 8. Visual planning và QA
+## 8. Visual planning
 
-Sau khi bài đã được duyệt, visual planner phải:
+Visual planner phải:
 
 - tìm source theo từng entity/claim, giữ provenance và ưu tiên bài gốc, nguồn
   chính thức hoặc báo chí xác minh;
@@ -183,15 +189,18 @@ Sau khi bài đã được duyệt, visual planner phải:
   asset không đủ bằng chứng phải đánh dấu `NEEDS_REVIEW`/`NEEDS_SOURCE`, không
   tự gọi là direct match.
 
-Sau render:
+**Hermes KHÔNG chạy QA** *(bỏ 2026-09-03)*: video render xong là gửi cho người
+dùng, không kiểm lại, không đối chiếu audit, không báo số đo.
+
+QA vẫn còn nhưng là việc của **phiên làm việc code** (Claude Code) khi đang sửa
+engine hoặc điều tra một bản render hỏng:
 
 ```bash
 python3 .claude/skills/tiktok-news-video/scripts/check_video.py "<file.mp4>"
 ```
 
-Kiểm thêm bằng `ffprobe`, đối chiếu thời lượng video/audio, voice timeline và
-`_visual_audit.json`. Test trên thư mục tạm trong project; không dùng folder
-người dùng để thử vì WebUI autosave thay đổi vào `_plan.json`.
+Test trên thư mục tạm trong project; không dùng folder người dùng để thử vì
+WebUI autosave thay đổi vào `_plan.json`.
 
 ## 9. Cấu trúc file nguồn
 

@@ -68,9 +68,16 @@ lại — đọc `docs/engine/pitfalls.md` **trước** khi sửa bất cứ dò
 | `docs/automation/competitor-analysis.md` | **khuôn phân tích video đối thủ** — dùng cho mọi kênh | nghiên cứu một video để học |
 | `.claude/skills/` · `.agents/skills/` | skill cho **hai agent khác nhau** (Claude Code / Hermes) | xem cảnh báo dưới |
 
-**Hai thư mục skill KHÔNG phải bản sao của nhau** và không được xoá cái nào:
-`.claude/` cho Claude Code, `.agents/` cho Hermes. Chúng đã từng trôi khỏi nhau
-(cùng tên file, nội dung khác) — sửa một bên thì đối chiếu bên kia.
+**Hai thư mục skill KHÔNG phải bản sao của nhau**: `.claude/` cho Claude Code,
+`.agents/` cho Hermes. Chúng đã từng trôi khỏi nhau (cùng tên file, nội dung
+khác) — sửa một bên thì đối chiếu bên kia.
+
+*(2026-09-03)* `.agents/skills/tiktok-news-video/` đã bỏ, kèm bản `check_video.py`
+của nó. Hermes giờ chỉ làm ba việc — nhận link, gọi pipeline, gửi video — và bị
+cấm sửa code lẫn chạy QA (`AGENTS.md` mục 1 và 2.0), nên một skill hướng dẫn
+dựng/gỡ lỗi/kiểm chứng không còn việc gì ở phía nó. Bản của Claude Code
+(`.claude/skills/tiktok-news-video/`, có `scripts/check_video.py`) giữ nguyên:
+đó là bộ đo dùng khi sửa engine.
 
 ---
 
