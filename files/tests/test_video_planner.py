@@ -40,8 +40,9 @@ def scenes_of(n, dur=5.0):
 def assemble(plan, scenes):
     """Ghep ket qua nhu webui lam: B thay tai cho, A/C them hai dau."""
     rows = list(scenes)
-    for i, block in plan["mid"]:
-        rows[i:i + len(block)] = block
+    for block in plan["mid"]:
+        i, take = block["at"], block["take"]
+        rows[i:i + take] = block["rows"]
     rows = list(plan["hook"]) + rows + list(plan["tail"])
     for row in rows:
         row.setdefault("role", VP.ROLE_IMAGE)
@@ -111,9 +112,10 @@ class RoleTest(LoopGuard):
         plan = VP.plan_blocks(self.VIDS[2:], 40.0, scenes_of(6), ai=self.ai(
             '[{"name":"camera.mp4","role":"B"}]'))
         self.assertTrue(plan["mid"])
-        for _, block in plan["mid"]:
-            for row in block:
-                self.assertEqual(VP.NAT_MUTE, row["nat_db"])
+        for block in plan["mid"]:
+            for row in block["rows"]:
+                if row.get("from_video"):
+                    self.assertEqual(VP.NAT_MUTE, row["nat_db"])
         self.assertEqual(0.0, plan["voice_at"])   # B khong lam voice doi
 
     def test_duoi_giu_tieng_that(self):
@@ -165,8 +167,17 @@ class SkipReasonTest(unittest.TestCase):
         self.assertIn("khong doc duoc do dai", skipped[0]["reason"])
 
     def test_qua_ngan(self):
-        _, skipped = VP.classify([{"name": "v.mp4", "dur": 0.8}])
+        """Duoi VIDEO_MIN_USE thi BO HAN — khong cat canh de nhet vao.
+
+        Do tren bai that: bao Viet hay dinh GIF chuyen mp4 dai 2-3 giay. Nhet
+        vao duoc mot cai chop roi tra lai anh tinh, xau hon la khong co.
+        """
+        _, skipped = VP.classify([{"name": "v.mp4", "dur": 2.6}])
         self.assertIn("qua ngan", skipped[0]["reason"])
+
+    def test_file_gif_bi_bo_du_dai(self):
+        _, skipped = VP.classify([{"name": "0831-1-1.gif.mp4", "dur": 30.0}])
+        self.assertIn("GIF", skipped[0]["reason"])
 
     def test_het_tran_thoi_luong(self):
         """Voice da dai gan het tran thi khong con cho cho doan duoi."""
@@ -213,8 +224,8 @@ class ContentPlacementTest(unittest.TestCase):
             40.0, scenes, claims=claims,
             ai=lambda _s, _u: '[{"name":"camera.mp4","role":"B"}]')
         self.assertTrue(plan["mid"])
-        i, _ = plan["mid"][0]
-        self.assertEqual(4, i, "phai dat dung doan loi doc noi ve camera")
+        self.assertEqual(4, plan["mid"][0]["at"],
+                         "phai dat dung doan loi doc noi ve camera")
 
 
 if __name__ == "__main__":

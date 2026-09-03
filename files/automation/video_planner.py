@@ -37,8 +37,16 @@ import unicodedata
 # TOTAL_MAX, khong thi mot bai co clip 3 phut ra video 4 phut.
 HOOK_MIN = 3.0             # ngan hon the thi chua kip nhin ra gi da het
 HOOK_MAX = 10.0            # hook dai nhat — bat nguoi xem cho lau hon la mat ho
-VIDEO_MIN_USE = 1.5        # ngan hon the la mot cu chop, khong phai mot canh
+# Ngan hon the thi BO HAN, khong cat canh de nhet vao. Do tren bai that: bao
+# Viet hay dinh kem GIF chuyen mp4 dai 2-3 giay — no khong phai tu lieu, no la
+# mot cai anh dong. Nhet vao timeline thi duoc mot cai chop roi tra lai anh
+# tinh, xau hon la khong co.
+VIDEO_MIN_USE = 5.0
 TAIL_MIN = 4.0             # duoi ngan hon the thi khong dang tra man hinh
+# Video ngan hon MOT canh thi cat canh cho vua no, phan du di tiep bang anh cu.
+# Phan du khong duoc ngan hon SPLIT_MIN_REST — bang SCENE_MIN ben webui.py —
+# khong thi de ra mot canh 0,4 giay khong ai nhin thay.
+SPLIT_MIN_REST = 2.4
 VIDEO_TAIL_MAX = 40.0      # doan duoi dai nhat, con bi TOTAL_MAX ep xuong nua
 TOTAL_MAX = 120.0          # tran tong ca clip
 
@@ -146,6 +154,15 @@ def claim_hits(video_terms, claims, i, j):
     return total
 
 
+def is_gif(name):
+    """File GIF (ke ca da chuyen sang mp4) — bo, khong dung lam tu lieu.
+
+    Ten kieu `0831-1-1.gif.mp4` la GIF da qua ffmpeg: khong tieng, vai giay,
+    lap di lap lai. Do la mot cai anh dong chu khong phai mot doan quay.
+    """
+    return ".gif" in str(name or "").lower()
+
+
 def classify(videos, min_use=VIDEO_MIN_USE):
     """Loc ra video dung duoc, kem LY DO cho cai bi bo.
 
@@ -161,9 +178,13 @@ def classify(videos, min_use=VIDEO_MIN_USE):
         if raw.get("probe_failed"):
             skipped.append({"name": row["name"], "dur": row["dur"],
                             "reason": "khong doc duoc do dai"})
+        elif is_gif(row["name"]):
+            skipped.append({"name": row["name"], "dur": row["dur"],
+                            "reason": "file GIF, khong phai tu lieu quay"})
         elif row["dur"] < min_use:
             skipped.append({"name": row["name"], "dur": row["dur"],
-                            "reason": "qua ngan (%.1fs)" % row["dur"]})
+                            "reason": "qua ngan (%.1fs < %.0fs)"
+                                      % (row["dur"], min_use)})
         else:
             ok.append(row)
     return ok, skipped
@@ -331,8 +352,18 @@ def mid_block(video, scenes, start_at, bounds=None, segments=None, terms=(),
             key = (hit, total)
             if best is None or key > best[0]:
                 best = (key, i, j)
-    if not best:
-        return None
+    if best is None:
+        # Khong day canh nao vua: video ngan hon CA canh ngan nhat. Do la
+        # truong hop pho bien nhat cua bao Viet — GIF chuyen mp4 dai 2-3 giay,
+        # con canh cat theo cau doc thi 3,4-6,5 giay.
+        #
+        # Luc do CAT CANH cho vua video: phan dau la video, phan du van la
+        # tam anh cu chay tiep. Doi lai: moc cat moi KHONG phai moc cau, tuc
+        # pha nguyen tac "mot canh = mot y tron ven" cua `voice_scene_cuts()`.
+        # Day la danh doi da duoc nguoi dung chot; khong co cach nao vua dung
+        # duoc video ngan vua giu moi moc la moc cau.
+        return split_one(video, rows, start_at, bounds, segments, terms, claims)
+
     (_, total), i, j = best
     a, _ = pick_segment(video, total, bounds=bounds, segments=segments, terms=terms)
     out, cur = [], a
@@ -344,7 +375,33 @@ def mid_block(video, scenes, start_at, bounds=None, segments=None, terms=(),
         row["dur"] = d
         out.append(row)
         cur += d
-    return i, out
+    return {"at": i, "take": j - i + 1, "rows": out, "split": False}
+
+
+def split_one(video, rows, start_at, bounds, segments, terms, claims):
+    """Cat MOT canh lam hai: phan dau la video, phan du la tam anh cu.
+
+    Chon canh ma loi doc dang noi dung thu video cho thay; hoa diem thi lay
+    canh dai nhat (phan du con rong rai nhat).
+    """
+    v = round(num(video.get("dur")), 3)
+    vt = video_terms(video, segments)
+    best = None
+    for k in range(start_at, len(rows)):
+        d = num(rows[k].get("dur"))
+        if d - v < SPLIT_MIN_REST:
+            continue
+        key = (claim_hits(vt, claims or [], k, k) if vt else 0, d)
+        if best is None or key > best[0]:
+            best = (key, k)
+    if best is None:
+        return None
+    k = best[1]
+    old = rows[k]
+    rest = dict(old)
+    rest["dur"] = round(num(old.get("dur")) - v, 3)
+    head = scene_of(video["name"], 0.0, v, NAT_MUTE, ROLE_DOC)
+    return {"at": k, "take": 1, "rows": [head, rest], "split": True}
 
 
 # ---- BO PHAN TICH NOI DUNG: video nay thuoc A, B hay C -------------------
@@ -621,14 +678,15 @@ def plan_blocks(videos, voice_dur, scenes=None, *, claims=None, bounds_of=None,
                           segments=f["segments"], terms=terms, claims=claims)
         if not block:
             skipped.append({"name": v["name"], "dur": v["dur"],
-                            "reason": "khong day canh nao vua"})
+                            "reason": "khong canh nao du cho, ke ca sau khi cat"})
             continue
-        i, rows = block
-        mid.append((i, rows))
-        at = i + len(rows)
-        used.append({"name": v["name"], "role": "mid", "start": rows[0]["in"],
-                     "end": round(rows[-1]["in"] + rows[-1]["dur"], 3),
-                     "score": f["score"]})
+        mid.append(block)
+        at = block["at"] + block["take"]
+        vrows = [r for r in block["rows"] if r.get("from_video")]
+        used.append({"name": v["name"], "role": "mid",
+                     "start": vrows[0]["in"],
+                     "end": round(vrows[-1]["in"] + vrows[-1]["dur"], 3),
+                     "score": f["score"], "split": block["split"]})
 
     return {"hook": hook, "mid": mid, "tail": tail,
             "voice_at": round(hook_dur, 3), "used": used, "skipped": skipped}

@@ -846,6 +846,24 @@ không thì không gì nói được một clip **đang cho thấy cái gì**.
   thấy** (`claim_hits()` cộng điểm theo **từng cảnh**, không gộp tập hợp —
   gộp thì hai chỗ bằng điểm nhau và chỗ đặt rơi về dãy đầu tiên vừa).
 
+### Video nào bị bỏ thẳng
+
+*(chốt sau lần chạy thật đầu tiên, 2026-09-03)*
+
+- **Ngắn hơn `VIDEO_MIN_USE` = 5s** → bỏ. Đo trên bài thật: kenh14 đính hai
+  clip **2,6 giây** — đó là ảnh động, không phải tư liệu quay. Nhét vào được
+  một cái chớp rồi trả lại ảnh tĩnh, xấu hơn là không có.
+- **File GIF** (kể cả đã chuyển mp4: `0831-1-1.gif.mp4`) → bỏ, bất kể dài bao
+  nhiêu. Nhận bằng `.gif` trong tên.
+
+Video **dài hơn 5s nhưng vẫn ngắn hơn một cảnh** thì không bỏ: `split_one()`
+cắt cảnh đó làm hai — phần đầu là video, phần dư vẫn là tấm ảnh cũ chạy tiếp,
+với điều kiện phần dư ≥ `SPLIT_MIN_REST` (2,4s). Cái giá phải trả và đã được
+chấp nhận: mốc cắt mới **không phải mốc câu**, tức phá nguyên tắc "một cảnh =
+một ý trọn vẹn" của `voice_scene_cuts()`. Khi cắt, `scene_claims` được **nhân
+đôi tại điểm cắt** — hai nửa thuộc cùng một câu lời đọc — nếu không thì mọi
+chỉ số sau điểm cắt lệch một và ảnh bị ghim vào sai cảnh.
+
 ### Bốn chỗ phải để ý
 
 - **Bước 7 chạy CUỐI CÙNG.** A/C là cảnh thêm vào hai đầu, B **thay tại chỗ**

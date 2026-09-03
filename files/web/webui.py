@@ -6742,10 +6742,19 @@ def video_blocks(folder, scenes, stat, media, voice_total, title, script, say):
                                                 str(script or "")]))),
         ai=shot_ai(), title=title, script=script, on_log=say)
     rows = list(scenes)
+    claims = list((stat or {}).get("scene_claims") or [])
     # Vai tro B truoc: no dung CHI SO cua day canh trong khoang voice, nen
     # phai ap khi hai dau chua bi them gi.
-    for i, block in plan["mid"]:
-        rows[i:i + len(block)] = block
+    for block in plan["mid"]:
+        i, take, new_rows = block["at"], block["take"], block["rows"]
+        rows[i:i + take] = new_rows
+        if claims and len(new_rows) != take:
+            # Canh bi cat lam hai thi CLAIM cung phai nhan doi: hai nua deu
+            # thuoc dung mot cau loi doc. Bo qua cho nay la `scene_claims`
+            # lech chi so ke tu diem cat, va bo ghim anh sau do dat anh vao
+            # sai canh — dung thu ma `red_scene_claims()` sinh ra de tranh.
+            src = claims[i] if i < len(claims) else {}
+            claims[i:i + take] = [dict(src) for _ in new_rows]
     rows = list(plan["hook"]) + rows + list(plan["tail"])
     for u in plan["used"]:
         say("video %s -> %s [%.1f-%.1fs]" % (u["name"], u["role"],
@@ -6757,7 +6766,7 @@ def video_blocks(folder, scenes, stat, media, voice_total, title, script, say):
     say("cong thuc: " + form)
     return rows, plan["voice_at"], {"video_used": plan["used"],
                                     "video_skipped": plan["skipped"],
-                                    "formula": form}
+                                    "formula": form, "scene_claims": claims}
 
 
 def build_article_timeline(folder, plan, tl, texts=(), rows=(), outputs=(),
