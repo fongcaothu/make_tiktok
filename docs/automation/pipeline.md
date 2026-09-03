@@ -675,3 +675,115 @@ nhập bài, sai số một hai ngày.
 |---|---|---|
 | ảnh đúng sự kiện | lẫn trong 24 tấm | **#0**, điểm 1.00, không năm |
 | video đúng sự kiện | lẫn trong 12 | **#0**, điểm 1.90, đăng 15/8 |
+
+---
+
+## Một pipeline cho CẢ BA đường — `build_article_timeline()`
+
+*(gộp 2026-09-03)*
+
+Đường **Lấy bài** trên bàn dựng và **chế độ tự động** giờ chạy **cùng một hàm**:
+
+```
+2. automation_expand_sources()   tìm source theo chủ đề bài
+3. article_scene_layout()        cắt cảnh theo câu lời đọc + gán ảnh
+4. automation_scene_fill()       AI đặt hàng ảnh cho TỪNG ô đỏ
+5. automation_fill_scenes()      lấp nốt ô đỏ bằng ảnh đã có trong project
+6. automation_motions()          đặt chuyển động
+```
+
+| | trước | giờ |
+|---|---|---|
+| bàn dựng | `expandWebArticleSources()` + `/api/article-layout` + `sceneSourceFill()` + `artMotions()` — **bốn** khối JS viết lại luật đã có bên Python | **một** lần gọi `/api/article-timeline` |
+| tự động | `automation_*` gọi rời từng bước trong `run_import_job()` | `build_article_timeline(..., log_to=job)` |
+| Telegram | **838 dòng** tự ráp pipeline qua endpoint rời (bản thứ ba) | **225 dòng**: một lần gọi `/api/automation/import-url` |
+| bước 5 trên bàn dựng | **không chạy** — để ô đỏ | **chạy** như chế độ tự động |
+
+Cảnh được lấp ở bước 5 mang `visual_quality: "NEEDS_REVIEW"` + `filled: true`
+— **AGENTS.md §8** cấm để một asset không đủ bằng chứng đi qua như direct
+match, nên lấp thì lấp nhưng phải để lại dấu.
+
+Cùng một bài đi hai đường trước đây ra hai timeline khác nhau, và không có gì
+tự báo — chỉ lộ ra ở bản render. `ArticleTimelineRouteTest` giữ đúng điều đó:
+route của bàn dựng phải trả về **y hệt** kết quả gọi thẳng bằng Python.
+
+**Bốn chỗ phải để ý:**
+
+- **`/api/article-layout` vẫn còn và vẫn KHÔNG ra mạng.** Nó là bước 3 đơn lẻ,
+  vẫn là đường mà các chỗ khác gọi tới (Telegram bổ sung source, ghép lại sau
+  khi thêm ảnh tay). Chỉ `/api/article-timeline` mới chạy cả chuỗi.
+- **Thẻ chữ phải đặt TRƯỚC khi gọi.** `autoTextFromMarks()` vẫn nằm ở client và
+  vẫn chạy trước: mép bắt đầu của thẻ chữ là một mốc cắt được ưu tiên, server
+  cần chúng để chia cảnh.
+- **Không gọi `artMotions()` sau đó nữa.** Server đã đặt chuyển động ở bước 6;
+  gọi lại là ghi đè đúng phần vừa đặt.
+- **`filled` đếm SAU khi lấp, không phải số ô đỏ trước đó.** Pool của
+  `automation_fill_scenes()` không có video, nên một project chỉ có video ngắn
+  thì nó không lấp được ô nào — lấy số ô đỏ làm số "đã lấp" là dòng log nói
+  dối. `info` trả về cả `reds` (trước), `filled` (thật sự lấp) và `need` (còn
+  lại), và bàn dựng hiện đủ cả ba.
+
+### Vòng tìm source THỨ HAI — theo từng cảnh còn đỏ
+
+Bước 4 ở trên. Nó chạy **sau** khi đã chia cảnh và biết ô nào đỏ:
+`red_scene_claims()` lấy lời đọc của đúng những ô đó → `scene_sources()` đặt
+hàng AI và tìm từng cảnh → ghim `_src_pin.json` → ghép lại.
+
+Chi tiết cách lập shot-list, cổng lọc `must`/`forbid` và cơ chế ghim:
+[`sources-editing.md`](sources-editing.md), mục "Thiếu source thì tìm theo TỪNG
+CẢNH".
+
+**Hai chỗ phải để ý:**
+
+- **`scene_claims` và `scenes` phải khớp chỉ số.** Chúng sinh ra trong cùng một
+  vòng lặp của `article_scene_layout()`, nhưng `red_scene_claims()` vẫn kiểm
+  lại độ dài: hai bên lệch nhau thì thứ im lặng nhất có thể xảy ra là **ghim
+  ảnh vào sai cảnh**.
+- **Vòng này chỉ chạy khi CÒN ô đỏ.** Nó tốn một lượt AI và một vòng ra mạng
+  cho mỗi cảnh; bài đủ ảnh thì không được đụng tới.
+
+---
+
+## Telegram — chỉ có Hermes, và chỉ một nhiệm vụ
+
+*(chốt 2026-09-03)*
+
+**Trong repo không còn một file Telegram nào.** Bot/worker riêng
+(`telegram_bot.py`, `telegram_worker.py`, plist LaunchAgent và ba file test của
+chúng) đã bị xoá; Hermes telebot là đường duy nhất, và nó sống **ngoài** repo
+(`~/.hermes`), gọi vào qua đúng một cầu nối:
+
+```bash
+bin/make-tiktok-api build-url "<URL báo / Facebook / TikTok / YouTube>"
+bin/make-tiktok-api job <id>          # đợi tới status=done, đọc khoá `video`
+```
+
+Hermes được làm đúng ba việc, không hơn: **nhận link → gọi pipeline tự động →
+gửi video về Telegram**. Nó không có pipeline riêng, không tự ghép timeline,
+không tự tìm source. Luật đầy đủ ở `AGENTS.md` mục 1 và 2.0.
+
+### Vì sao bỏ hẳn bot riêng
+
+| | bot riêng (đã xoá) | Hermes |
+|---|---|---|
+| lõi điều khiển | ~40 dòng `handle()`, không AI | agent chạy provider `openai-codex` |
+| nghiên cứu tin, cổng duyệt từng bài | không có | có (AGENTS.md mục 1) |
+| pipeline | worker tự ráp lại bằng endpoint rời — **bản thứ ba** | gọi đúng `/api/automation/import-url` |
+| trạng thái thực tế | `disabled` trong launchd từ 30/8, không chạy | đang chạy (`ai.hermes.gateway`) |
+
+Hai bot cùng long-poll một token thì Telegram trả **409 Conflict** cho bên đến
+sau — log bot cũ có đúng một lần như vậy ngày 29/8. Một bot là một luật, không
+phải một tuỳ chọn.
+
+### Server phải tự nói mình đang làm gì
+
+Bot cũ tự thuật lại từng bước vì nó tự gọi từng endpoint. Hermes thì không —
+nó chỉ thấy một job. Nên **tiến độ và tên bước phải do chính job phát ra**:
+`run_import_url_job()` giữ automation lease và bơm `job["progress"]` vào đó mỗi
+3 giây (xem mục "Một pipeline cho CẢ BA đường"). Đó là thứ vẽ ra hiệu ứng trên
+thẻ project ngoài Home và mốc tooltip trong bàn dựng.
+
+**Route `/api/tiktok/telegram-command` đã bỏ** cùng bot cũ — nó là nút duyệt
+đăng TikTok gửi từ Telegram, mà Hermes theo luật mới không đăng bài. Cơ chế
+`command_token` bên `tiktok_publisher.py` giữ nguyên, chỉ mất đường gọi từ
+Telegram.

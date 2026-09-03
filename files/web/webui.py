@@ -57,6 +57,7 @@ import facebook_import as FBI                                  # noqa: E402
 import video_understand as VU                                 # noqa: E402
 import source_finder as SF                                    # noqa: E402
 import media_match as MM                                      # noqa: E402
+import scene_sourcer as SS                                    # noqa: E402
 import visual_planner as VP                                    # noqa: E402
 import logo_check as LC                                       # noqa: E402
 import capcut_export as CAPCUT                                # noqa: E402
@@ -120,8 +121,8 @@ def automation_lock_acquire(folder, job_id, stage, area, progress):
     """Giu lease noi-bo (job chay ngay trong tien trinh webui, khong qua HTTP).
 
     Dung token rieng cua job; heartbeat thread sau do tu gia han bang
-    automation_lock_beat(). HTTP acquire tu noi khac (vi du telegram_worker)
-    se that bai 423 khi lease con song — do la y nghia cua khoa. Con khi
+    automation_lock_beat(). HTTP acquire tu noi khac se that bai 423 khi lease
+    con song — do la y nghia cua khoa. Con khi
     JOB NAY (cung token) goi lai thi chi la gia han, khong bao gio tu choi
     chinh minh.
     """
@@ -1757,7 +1758,7 @@ def smart_source_target(folder, voice_total, current=0):
 
 
 def auto_sources(folder, q, voice_total=0, when=None, strict_recent=False,
-                 min_new=0, scene_claim=""):
+                 min_new=0, scene_claim="", shot=None, exact_need=False):
     """Tim anh theo claim; `min_new` cho phep moi claim lay it nhat mot tam.
 
     `scene_claim` la cau voice cua dung canh dang can hinh. No lam hai viec,
@@ -1765,11 +1766,21 @@ def auto_sources(folder, q, voice_total=0, when=None, strict_recent=False,
     xep anh khop cau voice len truoc (`rank_media`), va ghi cau do vao
     `_src_alt.json` de bo ghep anh (`media_match` / `dup_fill`) sau nay biet
     tam anh nay duoc tai ve CHO canh nao.
+
+    `shot` la don dat hang cua MOT canh (xem scene_sourcer.plan_shots): no
+    mang `must`/`forbid` — cong loc CHU DE cua rieng canh do, cong them vao
+    `_rel`. Khong co `shot` thi ham chay y het nhu truoc.
+
+    `exact_need=True` chot so anh can tai dung bang `min_new`. Duong tim theo
+    tung canh goi ham nay MOT LAN CHO MOI CANH, nen no chi duoc lay dung mot
+    tam; de nguyen cong thuc cu thi canh dau tien tai het han ngach cua ca
+    bai va cac canh sau khong con gi de tim.
     """
     raw_sources = list(ENGINE.collect(folder)[3])
     sources, exact, fps = unique_visual_paths(raw_sources)
     target = smart_source_target(folder, voice_total, len(sources))
-    need = max(int(min_new or 0), target - len(sources))
+    need = (max(1, int(min_new or 0)) if exact_need
+            else max(int(min_new or 0), target - len(sources)))
     if not need:
         return {"added": [], "target": target, "total": len(sources),
                 "skipped": len(raw_sources) - len(sources)}
@@ -1798,6 +1809,17 @@ def auto_sources(folder, q, voice_total=0, when=None, strict_recent=False,
             if not media_topic_ok(it, q):
                 skipped += 1
                 continue
+            # Cong loc cua RIENG canh nay: `must` chan anh dung chu de bai
+            # nhung sai canh, `forbid` chan sai loai anh (hoat hinh, clipart).
+            # Doc ca `page` vi tieu de ket qua anh thuong ngan toi mot hai tu,
+            # con duong dan bai thi mang nguyen slug tieu de bai bao.
+            if shot:
+                ok, why = SS.accept(
+                    " ".join([str(it.get("title") or ""),
+                              str(it.get("page") or "")]), shot)
+                if not ok:
+                    skipped += 1
+                    continue
             if int(it.get("w") or 0) and int(it.get("h") or 0) \
                     and min(int(it["w"]), int(it["h"])) < 420:
                 skipped += 1
@@ -1846,6 +1868,91 @@ def auto_sources(folder, q, voice_total=0, when=None, strict_recent=False,
     return {"added": added, "target": target,
             "total": len(sources) + len(added), "skipped": skipped,
             "query": q, "engine": found.get("label")}
+
+
+def shot_ai():
+    """Callable `(sys, user) -> str` cho scene_sourcer, hoac None.
+
+    Dung dung provider da cau hinh cho nut AI viet lai (hermes / OpenAI /
+    Gemini) — khong them khoa, khong them phu thuoc. Chua cau hinh thi tra
+    None va `plan_shots()` roi ve bo rut tu khoa xac dinh.
+    """
+    if not ai_status().get("ready"):
+        return None
+    return lambda sys_prompt, user_msg: _rewrite_call(
+        sys_prompt, user_msg, temperature=.2, top_p=.9, want="json")
+
+
+def scene_sources(folder, claims, title="", when=None, on_log=None,
+                  use_ai=True, cap=12):
+    """Tim anh cho TUNG CANH dang thieu hinh — mot canh, mot don dat hang.
+
+    Khac han duong cu (`automation_expand_sources` / `expandWebArticleSources`):
+    o do vong lap chay theo SO LUONG anh ("du 12 tam thi thoi"), nen mot bai
+    du anh tong the van con nguyen may o do o giua — nhung anh tai ve khong
+    dinh gi toi cau dang doc. O day vong lap chay theo CANH: moi canh do duoc
+    mot don dat hang rieng (chu the, cau tim, tu bat buoc, tu cam), tim xong
+    thi GHIM tam anh vao dung giay bat dau cua canh do (`SS.pin_note`), de
+    `article_scene_layout()` khong con phai doan lai bang tu trung.
+
+    `claims` = [{index, at, dur, voice/claim}] — thuong la phan tu cua
+    `scene_claims_from_timeline()` da loc lay may canh `need`.
+
+    Tra {"added", "shots", "pinned", "missed"}. Khong tim duoc cho canh nao
+    thi canh do van la o do — dung luat 4 cua CLAUDE.md, khong nhet bua.
+    """
+    say = on_log or (lambda *_: None)
+    rows = []
+    for row in claims or []:
+        if not isinstance(row, dict):
+            continue
+        text = " ".join(str(row.get("claim") or row.get("voice") or "").split())
+        if len(text) < 4:            # canh khong co loi doc: khong dat hang duoc
+            continue
+        rows.append({"index": int(row.get("index") or len(rows)),
+                     "at": float(row.get("at") or 0),
+                     "dur": float(row.get("dur") or 0), "claim": text})
+    if not rows:
+        return {"added": [], "shots": [], "pinned": 0, "missed": 0}
+    rows = rows[:max(1, int(cap or 12))]
+
+    shots = SS.plan_shots(title, rows, ai=(shot_ai() if use_ai else None),
+                          on_log=say)
+    added, pins, missed = [], [], 0
+    for shot in shots:
+        got = []
+        # Cau tieng Viet truoc; su kien trong nuoc gan nhu luon co anh Viet.
+        # Cau tieng Anh chi la duong lui — no hay ra anh stock, nen no phai di
+        # SAU chu khong duoc chay song song.
+        for query in (shot.get("query"), shot.get("query_en")):
+            if not query:
+                continue
+            try:
+                r = auto_sources(folder, query, when=when, min_new=1,
+                                 scene_claim=shot.get("claim") or "",
+                                 shot=shot, exact_need=True)
+            except Exception as exc:
+                say(f"  canh {shot['index']}: tim loi ({exc})")
+                continue
+            got = [str(x) for x in (r.get("added") or []) if str(x)]
+            if got:
+                break
+        if got:
+            added += got
+            pins.append({"name": got[0], "at": shot.get("at") or 0,
+                         "claim": shot.get("claim") or ""})
+            say("  canh %d (%.1fs) <- %s  [%s]"
+                % (shot["index"], shot.get("at") or 0, got[0],
+                   shot.get("query") or ""))
+        else:
+            missed += 1
+            say("  canh %d (%.1fs): khong tim duoc anh cho \"%s\" — van la o do"
+                % (shot["index"], shot.get("at") or 0, shot.get("query") or ""))
+    if pins:
+        SS.pin_note(folder, pins)
+    say("tim theo canh: %d/%d canh co anh rieng" % (len(pins), len(shots)))
+    return {"added": added, "shots": shots, "pinned": len(pins),
+            "missed": missed}
 
 
 def scene_seconds(raw):
@@ -2818,7 +2925,18 @@ def ai_status():
             "model": REWRITE_AI.get("gemini_model") or GEMINI_MODEL}
 
 
-def _hermes_call(sys_prompt, user_msg):
+# Dong cuoi cua prompt gui Hermes — no chot DANG dau ra. Mac dinh la loi doc
+# (nut AI viet lai). Duong lap shot-list can JSON: de nguyen dong "chi tra ve
+# van ban loi doc" thi model tra ve mot doan van xuoi, va `parse_shots()` roi
+# ve tu khoa xac dinh cho MOI canh — tuc co AI cung nhu khong.
+HERMES_WANT = {
+    "text": "Chỉ trả về văn bản lời đọc cuối cùng, không giải thích.",
+    "json": "Chỉ trả về JSON đúng định dạng đã mô tả, không giải thích, "
+            "không bọc trong markdown.",
+}
+
+
+def _hermes_call(sys_prompt, user_msg, want="text"):
     """Goi Hermes one-shot qua OAuth provider, chi trao doi file tam van ban."""
     binary = str(REWRITE_AI.get("hermes_bin") or "").strip()
     provider = str(REWRITE_AI.get("hermes_provider") or HERMES_PROVIDER).strip()
@@ -2832,7 +2950,7 @@ def _hermes_call(sys_prompt, user_msg):
         "Không dùng tool, không đọc/ghi file khác, không gọi pipeline.\n\n"
         "WRITING_RULES:\n" + str(sys_prompt) +
         "\n\nARTICLE_DATA:\n---BEGIN---\n" + str(user_msg) +
-        "\n---END---\n\nChỉ trả về văn bản lời đọc cuối cùng, không giải thích."
+        "\n---END---\n\n" + HERMES_WANT.get(want, HERMES_WANT["text"])
     )
     query_file = None
     try:
@@ -2870,9 +2988,10 @@ def _hermes_call(sys_prompt, user_msg):
     return out
 
 
-def _rewrite_call(sys_prompt, user_msg, temperature=.35, top_p=.85):
+def _rewrite_call(sys_prompt, user_msg, temperature=.35, top_p=.85,
+                  want="text"):
     if (REWRITE_AI.get("provider") or "hermes") == "hermes":
-        return _hermes_call(sys_prompt, user_msg)
+        return _hermes_call(sys_prompt, user_msg, want)
     return _gemini_call(sys_prompt, user_msg, temperature, top_p)
 
 
@@ -3402,15 +3521,6 @@ def gemini_transcribe(audio, on_log=None):
         .2, config=COMPETITOR_TRANSCRIBE_AI, on_retry=say)
 
 
-def _competitor_title(report, video, work):
-    """Tieu de video doi thu (de lam hook + ten project)."""
-    t = (report.get("video_title") or "").strip()
-    if not t:
-        t = safe_stem_plain(Path(video).stem)[:60] or "Video doi thu"
-    return t
-
-
-
 # ======================================================= nhap bai tu Facebook
 #
 # Duong nay KHAC han duong bai bao, va cho khac nhau la o CHO LAY CHU:
@@ -3670,7 +3780,7 @@ def media_segment_cache(job, folder, outputs):
             except Exception as exc:
                 if job.get("cancel"):
                     raise Cancelled() from exc
-                # Het quota/loi mot clip khong duoc giet ca video Telegram.
+                # Het quota/loi mot clip khong duoc giet ca video.
                 # article_scene_layout van ghep clip bang alt va duration;
                 # lan sau co API/cache thi tu dong nang len timestamp segment.
                 log(job, f"  bo qua phan doan, dung alt fallback: {exc}")
@@ -3942,6 +4052,217 @@ def competitor_host_kind(url):
     return "article"
 
 
+# ---- video doi thu: ba doan HOOK / THAN / DUOI --------------------------
+# Cau truc mot clip dung tu footage goc, theo dung thu tu nguoi xem nghe thay:
+#
+#   A. HOOK   5-10s cat tu chinh footage goc, dua len dau, TIENG GOC FULL.
+#             Chua co voice — doan nay ban bang hinh va tieng that.
+#   B. THAN   footage goc chay tu dau, CAT theo ranh gioi cau cua loi doc, va
+#             TAT TIENG de nhuong cho voice minh (voice bat dau tai `at` =
+#             het hook, khong phai giay 0).
+#   C. DUOI   voice het -> footage tro lai TIENG FULL cho toi het, de nguoi
+#             xem duoc xem tron ban goc.
+#
+# Ban dau khong co cau truc nay: voice dat `at: 0` (de len hook) va moi canh
+# deu mang `nat_db` mac dinh -25 dB tu dau den cuoi — tuc khong doan nao
+# "full volume", cung khong doan nao thuc su nhuong duong cho voice.
+COMPETITOR_NAT_FULL = 0.0      # hook + duoi: tieng goc de nguyen
+COMPETITOR_NAT_MUTE = -60.0    # than: -60 dB = 0,001 bien do, coi nhu tat
+COMPETITOR_HOOK_MIN = 5.0
+COMPETITOR_HOOK_MAX = 10.0
+
+
+def runs_total(runs):
+    return round(sum(max(0.0, float(b) - float(a)) for a, b in runs or []), 3)
+
+
+def take_runs(runs, skip, want):
+    """`want` giay footage, tinh tu giay `skip` cua chuoi footage sach da noi.
+
+    Tra ve [(a, b)] theo THOI GIAN THAT trong file goc — mot doan can co the
+    vat qua ranh gioi hai run, va hai run khong lien tuc nhau trong file nen
+    phai tra ve nhieu manh chu khong mot khoang duy nhat.
+    """
+    out, at, left = [], 0.0, max(0.0, float(want or 0))
+    skip = max(0.0, float(skip or 0))
+    for a, b in runs or []:
+        a, b = float(a), float(b)
+        length = b - a
+        if length <= 0:
+            continue
+        if at + length <= skip:
+            at += length
+            continue
+        start = a + max(0.0, skip - at)
+        take = min(b - start, left)
+        if take > 0.001:
+            out.append((round(start, 3), round(start + take, 3)))
+            left -= take
+        at += length
+        if left <= 0.001:
+            break
+    return out
+
+
+def competitor_hook_window(runs, bounds):
+    """Cua so 5-10s dung lam hook, lay tu chinh footage sach.
+
+    `SF.pick_hook_window()` tra None ca khi khong co run nao du 5s LAN khi cua
+    so hap dan nhat da nam ngay dau footage. Truong hop thu hai van phai co
+    hook — chi la hook trung voi phan dau — nen o day lay thang phan dau.
+    """
+    win = SF.pick_hook_window(runs, bounds)
+    if win:
+        return dict(win, reason="mat_do_cat_canh")
+    for a, b in runs or []:
+        if float(b) - float(a) >= COMPETITOR_HOOK_MIN:
+            return {"start": round(float(a), 3),
+                    "end": round(min(float(b), float(a) + COMPETITOR_HOOK_MAX), 3),
+                    "reason": "dau_footage"}
+    return None
+
+
+def competitor_body_units(voice_dur, tl):
+    """Cat phan THAN theo ranh gioi CAU cua loi doc — cung luat voi duong bao.
+
+    Tra ve [{"dur", "text"}]. Khong co timeline (giong tu tai len, phan tich
+    hong) thi chia deu theo SCENE_TARGET: van con cat canh, chi la khong bam
+    duoc vao cho nghi that.
+    """
+    total = max(0.0, float(voice_dur or 0))
+    if total <= 0:
+        return []
+    cuts = voice_scene_cuts(total, tl, [])
+    if len(cuts) < 2:
+        n = max(1, int(round(total / SCENE_TARGET)))
+        step = total / n
+        cuts = [round(i * step, 3) for i in range(n)] + [round(total, 3)]
+    claims = scene_claims_from_timeline(cuts, tl)
+    out = []
+    for index, (a, b) in enumerate(zip(cuts, cuts[1:])):
+        dur = round(b - a, 3)
+        if dur <= 0.05:
+            continue
+        text = claims[index].get("voice") if index < len(claims) else ""
+        out.append({"dur": dur, "text": text or "", "at": round(a, 3)})
+    return out
+
+
+def competitor_segment_pick(folder, video_name, units, runs):
+    """Doan footage nao khop CAU nao — chi khi da co cache noi dung video.
+
+    Dung lai dung bo ghep cua duong nhap bai (`media_match.assign`), nhung
+    gioi han ung vien trong pham vi FOOTAGE SACH: doan hook cua doi thu va
+    b-roll chen vao da bi loai o buoc truoc, cho chung quay lai qua duong nay
+    la mat cong loai.
+
+    Tra ve [in_giay | None] cung do dai voi `units`; None = khong quyet duoc,
+    goi ben tu di theo thu tu thoi gian. Chua co cache thi tra None het —
+    cache chi duoc dung khi that su co, khong bao gio doan mo.
+    """
+    try:
+        assets, cached = MM.load_asset_cache(
+            folder, [{"name": video_name, "kind": "video",
+                      "dur": runs_total(runs)}], api=AI)
+    except Exception:
+        return [None] * len(units)
+    if not cached:
+        return [None] * len(units)
+    clipped = []
+    for asset in assets:
+        rows = []
+        for seg in asset.get("segments") or []:
+            try:
+                s0 = float(seg.get("source_start") or 0)
+                s1 = float(seg.get("source_end") or 0)
+            except (TypeError, ValueError):
+                continue
+            for a, b in runs:
+                lo, hi = max(s0, float(a)), min(s1, float(b))
+                if hi - lo >= 0.4:
+                    rows.append(dict(seg, source_start=round(lo, 3),
+                                     source_end=round(hi, 3)))
+        clipped.append(dict(asset, segments=rows))
+    if not any(a.get("segments") for a in clipped):
+        return [None] * len(units)
+    try:
+        decisions, _ = MM.assign(units, clipped)
+    except Exception:
+        return [None] * len(units)
+    out = []
+    for row in decisions:
+        if not isinstance(row, dict) or row.get("need") or not row.get("src"):
+            out.append(None)
+        else:
+            out.append(float(row.get("in") or 0))
+    return out + [None] * (len(units) - len(out))
+
+
+def competitor_scenes(video_name, runs, bounds, voice_dur, tl, folder=None):
+    """Dung ca ba doan A/B/C thanh mot danh sach canh + moc bat dau cua voice.
+
+    Tra (scenes, info). `info["voice_at"]` la giay voice phai bat dau — bo
+    qua no thi voice de len hook va ca cau truc mat nghia.
+    """
+    runs = [(float(a), float(b)) for a, b in (runs or [])
+            if float(b) - float(a) > 0.05]
+    clean = runs_total(runs)
+    if not runs:
+        return [], {"hook": None, "voice_at": 0.0, "body": 0.0, "tail": 0.0,
+                    "clean": 0.0}
+    voice_dur = max(0.0, float(voice_dur or 0))
+
+    scenes, hook = [], competitor_hook_window(runs, bounds)
+    if hook and hook["end"] - hook["start"] >= 1.0:
+        scenes.append({"src": video_name, "in": round(hook["start"], 3),
+                       "dur": round(hook["end"] - hook["start"], 3),
+                       "motion": "still", "nat_db": COMPETITOR_NAT_FULL})
+    else:
+        hook = None
+    voice_at = round(sum(float(s["dur"]) for s in scenes), 3)
+
+    # --- B. than: footage cat theo cau voice, TAT TIENG ---------------------
+    body_span = min(voice_dur, clean)
+    units = competitor_body_units(body_span, tl)
+    picks = (competitor_segment_pick(folder, video_name, units, runs)
+             if folder and units else [None] * len(units))
+    cursor, body = 0.0, 0.0
+    for index, unit in enumerate(units):
+        want = float(unit["dur"])
+        pick = picks[index] if index < len(picks) else None
+        parts = None
+        if pick is not None:
+            # Cache noi dung chon duoc mot doan khop cau nay: lay dung tu do,
+            # va CHI khi doan do du dai — thieu mot chut la engine
+            # -stream_loop, canh tu phat lai tu dau giua chung.
+            for a, b in runs:
+                if a - 0.05 <= pick <= b and b - pick >= want - 0.05:
+                    parts = [(round(pick, 3), round(pick + want, 3))]
+                    break
+        if parts is None:
+            parts = take_runs(runs, cursor, want)
+            cursor += sum(b - a for a, b in parts)
+        for a, b in parts:
+            scenes.append({"src": video_name, "in": a, "dur": round(b - a, 3),
+                           "motion": "still", "nat_db": COMPETITOR_NAT_MUTE})
+            body += b - a
+
+    # --- C. duoi: phan footage con lai, TIENG FULL --------------------------
+    # Moc bat dau cua duoi la `body_span` = phan footage ma voice phu, KHONG
+    # phai tong do dai cac canh than: khi cache noi dung chon lai thu tu doan,
+    # than co the lay hai lan cung mot cho, va lay `body` lam moc thi duoi
+    # nhay lung tung. Duoi luon la "phan footage sau giay thu voice_dur".
+    tail = 0.0
+    for a, b in take_runs(runs, body_span, max(0.0, clean - body_span)):
+        scenes.append({"src": video_name, "in": a, "dur": round(b - a, 3),
+                       "motion": "still", "nat_db": COMPETITOR_NAT_FULL})
+        tail += b - a
+    return scenes, {"hook": hook, "voice_at": voice_at,
+                    "body": round(body, 3), "tail": round(tail, 3),
+                    "clean": clean,
+                    "matched": sum(1 for p in picks if p is not None)}
+
+
 def competitor_autofill(folder, scenes, missing, on_log=None):
     """Footage sach NGAN hon voice: goi cau che auto_sources hien co de keo
     media bo sung, chia deu phan thieu. Khong tim duoc (search chua san sang /
@@ -4118,7 +4439,7 @@ def competitor_source_label(url):
 
 
 def run_competitor_timeline_job(job_id, url, folder, made):
-    """Giai ma video doi thu NGAY TREN TIMELINE (kieu job Nhap bai tu Telegram).
+    """Giai ma video doi thu NGAY TREN TIMELINE (kieu job Nhap bai).
 
     Moi buoc ghi tien do + dong log vao job de trang web hien REALTIME tren
     dock (vi tri + hanh dong qua tooltip), va ban giao folder som (`media_done`)
@@ -4272,68 +4593,84 @@ def run_competitor_timeline_job(job_id, url, folder, made):
         if job.get("cancel"):
             raise Cancelled()
 
-        # --- 7) cat ghep lai footage goc + doi chieu do dai voi voice --------
+        # --- 6b) hieu NOI DUNG tung doan footage (neu co khoa phan tich) ----
+        # Co cache nay thi phan THAN duoc ghep theo NOI DUNG cau doc (dung bo
+        # ghep cua duong nhap bai). Khong co thi than di theo thu tu thoi gian
+        # — van dung cau truc, chi la khong biet doan nao noi ve gi.
+        try:
+            if media_segment_cache(job, folder, job.get("outputs")):
+                log(job, "Da hieu noi dung tung doan footage — se ghep than "
+                         "video theo cau doc.")
+        except Cancelled:
+            raise
+        except Exception as exc:
+            log(job, f"! khong phan doan duoc noi dung footage: {exc}")
+
+        # --- 7) dung ba doan HOOK / THAN / DUOI ------------------------------
         lock_beat("Đang cắt ghép lại footage gốc", "timeline", 70)
         doc = read_plan_doc(folder)
         scenes = doc.get("scenes") or []
         runs = [(x["start"], x["end"]) for x in report.get("source_runs", [])]
+        voice_at = 0.0
+
+        def voice_clip():
+            return {"voice": [{"src": voice_out.name, "at": round(voice_at, 3),
+                               "in": 0.0, "dur": voice_dur, "lane": 0}]}
+
         if runs:
-            images = [{"src": "goc-1.mp4", "in": round(a, 3),
-                       "dur": round(b - a, 3), "motion": "still"}
-                      for a, b in runs]
-            # Hook doi thu da bi loai khoi footage. Gio tim trong footage sach
-            # doan 5-10s hap dan nhat (heuristic: mat do cat canh cao nhat) de
-            # dua len dau. Khong tim duoc thi giu nguyen thu tu — log trung
-            # thuc, khong gia vo da chon hook.
-            scenes = images
-            win = SF.pick_hook_window(
-                runs, [(x["start"], x["end"]) for x in report.get("bounds", [])])
-            if win:
-                scenes, moved = SF.apply_hook_window(scenes, win)
-                if moved:
-                    log(job, "Hook footage: dua doan [%.1fs-%.1fs] (%.0fs, "
-                             "%.2f cat canh/s) len dau canh chinh."
-                             % (win["start"], win["end"], win["window"],
-                                win["density"]))
+            tl = timeline_load(folder)
+            built, info = competitor_scenes(
+                "goc-1.mp4", runs,
+                [(x["start"], x["end"]) for x in report.get("bounds", [])],
+                voice_dur, tl, folder)
+            if built:
+                scenes, voice_at = built, info["voice_at"]
+                if info["hook"]:
+                    log(job, "A. HOOK [%.1fs-%.1fs] (%.1fs, %s) — tieng goc "
+                             "FULL, voice bat dau o giay %.1f."
+                        % (info["hook"]["start"], info["hook"]["end"],
+                           info["hook"]["end"] - info["hook"]["start"],
+                           info["hook"]["reason"], voice_at))
                 else:
-                    log(job, "Hook footage: doan dau footage sach da la phan "
-                             "hap dan nhat — giu nguyen thu tu, khong cat them.")
+                    log(job, "! Khong co doan nao du %.0fs de lam hook — voice "
+                             "chay tu giay 0." % COMPETITOR_HOOK_MIN)
+                log(job, "B. THAN %.1fs footage TAT TIENG chay cung voice "
+                         "(%d canh cat theo cau doc, %d canh ghep theo noi "
+                         "dung)." % (info["body"],
+                                     sum(1 for s in scenes
+                                         if s.get("nat_db") == COMPETITOR_NAT_MUTE),
+                                     info.get("matched") or 0))
+                log(job, "C. DUOI %.1fs footage TIENG FULL sau khi voice ket "
+                         "thuc." % info["tail"])
+                save_plan(folder, scenes, **plan_brand(), clips=voice_clip())
+                log(job, "Da bo hook doi thu, giu %.1fs footage goc / %d canh."
+                    % (info["clean"], len(scenes)))
             else:
-                log(job, "Hook footage: footage sach khong co cua so 5-10s "
-                         "dang de di chuyen — giu nguyen thu tu.")
-            save_plan(folder, scenes, **plan_brand(),
-                      clips={"voice": [{"src": voice_out.name, "at": 0.0,
-                                        "in": 0.0, "dur": voice_dur,
-                                        "lane": 0}]})
-            footage_total = sum(b - a for a, b in runs)
-            log(job, "Da bo hook doi thu, giu %d doan (%.1fs) footage goc."
-                % (len(scenes), footage_total))
+                save_plan(folder, scenes, **plan_brand(), clips=voice_clip())
         else:
             # Khong cat duoc (video don gian) — giu nguyen canh video goc, chi
             # gan voice. Tim them source de lap neu ngan.
-            save_plan(folder, scenes, **plan_brand(),
-                      clips={"voice": [{"src": voice_out.name, "at": 0.0,
-                                        "in": 0.0, "dur": voice_dur,
-                                        "lane": 0}]})
+            save_plan(folder, scenes, **plan_brand(), clips=voice_clip())
             if not scenes:
                 log(job, "! Chua co canh nao tren timeline — them source hoac "
                          "bo sung anh de co hinh.")
-        # --- doi chieu do dai: footage vs voice -----------------------------
+        # --- doi chieu do dai: footage vs hook + voice ----------------------
+        # Moc so sanh la `voice_at + voice_dur`: hook nam TRUOC voice nen no
+        # khong bu duoc mot giay nao cho phan voice. Lay tong canh so voi rieng
+        # `voice_dur` (ban cu) thi mot hook 10s se che mat dung 10s thieu hinh.
         footage_total = sum(float(s.get("dur") or 0) for s in scenes)
-        if footage_total < voice_dur - 0.5:
-            missing = voice_dur - footage_total
-            log(job, "! Canh chinh %.1fs NGAN hon voice %.1fs — tim media "
-                     "bo sung %.1fs..." % (footage_total, voice_dur, missing))
+        if footage_total < voice_at + voice_dur - 0.5:
+            missing = voice_at + voice_dur - footage_total
+            log(job, "! Canh chinh %.1fs NGAN hon hook+voice %.1fs — tim media "
+                     "bo sung %.1fs..." % (footage_total, voice_at + voice_dur,
+                                           missing))
             lock_beat("Đang tìm thêm nguồn hình ảnh bổ sung", "source", 80)
             extra = competitor_autofill(
                 folder, scenes, missing,
                 on_log=lambda m: log(job, str(m)[:200]))
             if extra:
                 scenes = scenes + extra
-                save_plan(folder, scenes, **plan_brand(),
-                          clips={"voice": [{"src": voice_out.name, "at": 0.0,
-                                            "in": 0.0, "dur": voice_dur,
-                                            "lane": 0}]})
+                save_plan(folder, scenes, **plan_brand(), clips=voice_clip())
                 log(job, "Canh chinh sau khi bo sung: %.1fs (voice %.1fs). OK."
                     % (sum(float(x.get("dur") or 0) for x in scenes),
                        voice_dur))
@@ -4342,8 +4679,8 @@ def run_competitor_timeline_job(job_id, url, folder, made):
                          "hon voice %.1fs (nguoi dung co the tu them source)."
                          % (footage_total, voice_dur))
         else:
-            log(job, "Canh chinh %.1fs du dai theo voice %.1fs. OK."
-                     % (footage_total, voice_dur))
+            log(job, "Canh chinh %.1fs du dai theo hook+voice %.1fs. OK."
+                     % (footage_total, voice_at + voice_dur))
         if job.get("cancel"):
             raise Cancelled()
         log(job, "OK  -> xong")
@@ -5292,6 +5629,7 @@ def article_scene_layout(plan, media, tl, texts=(), folder=None):
         for t in m["set"]:
             df[t] = df.get(t, 0) + 1
     use = {m["name"]: 0 for m in clean_media}
+    pins = SS.pin_load(folder) if folder else []
     prev = ""
     at = 0.0
     matched = fallback = 0
@@ -5312,6 +5650,30 @@ def article_scene_layout(plan, media, tl, texts=(), folder=None):
             scene_matches.append({"index": len(scene_matches), "at": at,
                                   "dur": round(end - at, 3), "src": "",
                                   "match_score": 0.0, "quality": "FAIL_SAFE"})
+            at = end
+            continue
+
+        # Anh da duoc DAT HANG cho dung canh nay (scene_sources -> _src_pin.json)
+        # thi khoi cham diem lai. Bo cham diem chi biet dem tu trung, ma anh
+        # tim theo canh thuong khong mang tieu de trung tu nao voi cau doc —
+        # de no tu ghep la tam anh dat hang cho canh 7 roi vao canh 3.
+        pinned = SS.pin_for(pins, at)
+        pin_pick = next((m for m in valid
+                         if m["name"] == pinned and use[m["name"]] == 0), None)
+        if pin_pick:
+            c["src"] = pin_pick["name"]
+            c["in"] = 0.0
+            c["motion"] = "still"
+            c.pop("need", None)
+            scene_matches.append({"index": len(scene_matches), "at": at,
+                                  "dur": round(end - at, 3),
+                                  "src": pin_pick["name"], "match_score": 1.0,
+                                  "quality": "PINNED",
+                                  "source_type": pin_pick.get("source_type")
+                                                 or "DIRECT"})
+            use[pin_pick["name"]] += 1
+            prev = pin_pick["name"]
+            matched += 1
             at = end
             continue
 
@@ -5997,24 +6359,28 @@ def err_text(exc):
 
 
 def automation_rewrite(kind, text, a, b):
-    """AI viet lai cho duong automation — hong thi GIU BAN GOC, khong giet job.
+    """AI viet lai cho duong automation — hong thi NEM LOI, khong doc bai goc.
 
-    `ai_rewrite()` nem RuntimeError khi model tra ve rong, bi cat, hoac khi
-    bo canh so lieu bat duoc no lam doi chu so. Truoc day loi do bay thang ra
-    ngoai `run_import_url_job()`, roi `don_job()` XOA CA FOLDER — mot bai da
-    tai xong anh va doc xong giong bi vut chi vi mot lan rewrite truot. Da
-    xay ra that: xem `AI viet lai loi doc that bai: AI local da them hoac lam
-    doi chu so/moc thoi gian` trong log bot ngay 2026-08-29.
+    AGENTS.md muc 7: "Output rong, bi cat hoac lam sai cum so quan trong phai
+    thanh loi; khong tu roi ve ban bai goc de doc." Ban truoc cua ham nay giu
+    ban goc va chi ghi mot dong log — tuc mot lan rewrite truot la video giao
+    ra doc NGUYEN VAN bai bao, dung dieu luat cam.
+    (Duong Telegram cu von lam dung: no bat loi va dung job. Khi Telegram
+    chuyen sang goi chung pipeline nay, cho nghiem ngat do phai nam o day chu
+    khong bien mat theo.)
 
-    telegram_worker.py da co dung nep nay o `narration_script()`; day la ban
-    tuong duong cho duong automation.
+    Cai da tung sai va KHONG duoc lap lai: loi rewrite tung bay thang ra
+    ngoai `run_import_url_job()` khi folder DA duoc tao, roi `don_job()` xoa
+    ca folder — mot bai da tai xong anh va doc xong giong bi vut vi mot lan
+    rewrite truot (log bot 2026-08-29). Vi vay ham nay chi duoc goi TRUOC
+    `new_project()`: luc do chua co gi tren dia de mat.
     """
     try:
         out = (ai_rewrite(text, a, b, kind) or "").strip()
     except Exception as exc:
-        return text, f"AI viet lai {kind} that bai ({exc}); giu ban goc"
+        raise RuntimeError(f"AI viet lai {kind} that bai: {exc}") from None
     if not out:
-        return text, f"AI viet lai {kind} tra ve rong; giu ban goc"
+        raise RuntimeError(f"AI viet lai {kind} tra ve rong")
     return out, ""
 
 
@@ -6027,7 +6393,7 @@ def automation_queries(title, script, limit=7):
     duong WebUI tren cung mot bai (do duoc: 3 anh so voi 7).
 
     Cat 14 chu la co ly do: DDG co the tu 10 ket qua dung thanh RONG khi cau
-    truy van qua dai (xem `source_queries()` ben telegram_worker.py).
+    truy van qua dai — do duoc tren chinh duong Telegram truoc day.
     """
     rows = [" ".join(str(title or "").split())]
     for part in re.split(r"(?<=[.!?])\s+|\s*[;:]\s+", str(script or "")):
@@ -6044,8 +6410,26 @@ def automation_queries(title, script, limit=7):
     return out[:limit]
 
 
+def log_sink(target):
+    """Mot ham ghi log dung duoc cho CA HAI kieu goi ben.
+
+    Duong job (`run_import_job`, job doi thu) truyen vao dict job va muon dong
+    log nam trong `job["log"]`; duong request (`/api/article-timeline`) khong
+    co job nao ca, no chi muon gom log lai de tra ve cho trang web. Truoc day
+    moi ham buoc automation deu nhan thang `job` — do la ly do duy nhat khien
+    chung khong dung lai duoc o duong Lay bai.
+    """
+    if callable(target):
+        return target
+    if isinstance(target, dict) and isinstance(target.get("log"), list):
+        return lambda line: log(target, line)
+    return lambda line: None
+
+
 def automation_expand_sources(job, folder, title, script, when, voice_total):
     """Tim them anh cho project automation, theo TUNG Y cua loi doc.
+
+    `job` nhan ca dict job lan mot callable ghi log — xem `log_sink()`.
 
     Duong automation truoc day khong tim source lan nao; roi ban va dau tien
     tim bang dung mot cau. Gio di cung duong voi WebUI: bai lien quan truoc
@@ -6056,6 +6440,7 @@ def automation_expand_sources(job, folder, title, script, when, voice_total):
     hang, vua duoc ghi vao `_src_alt.json` — bo ghep anh sau nay biet tam anh
     duoc tai ve cho y nao.
     """
+    say = log_sink(job)
     queries = automation_queries(title, script)
     if not queries:
         try:
@@ -6076,7 +6461,7 @@ def automation_expand_sources(job, folder, title, script, when, voice_total):
             r = related_article_sources(folder, query, voice_total, when,
                                         "", 10, 0, 0, query)
         except Exception as exc:
-            log(job, f"tim bai lien quan: {exc}")
+            say(f"tim bai lien quan: {exc}")
             continue
         added += list(r.get("added") or [])
         total = int(r.get("total") or total)
@@ -6090,7 +6475,7 @@ def automation_expand_sources(job, folder, title, script, when, voice_total):
                 r = auto_sources(folder, query, voice_total, when, False, 0,
                                  query)
             except Exception as exc:
-                log(job, f"tim anh: {exc}")
+                say(f"tim anh: {exc}")
                 continue
             added += list(r.get("added") or [])
             total = int(r.get("total") or total)
@@ -6099,44 +6484,186 @@ def automation_expand_sources(job, folder, title, script, when, voice_total):
                 break
 
     if added:
-        log(job, f"da them {len(added)} anh nguon ({total}/{target} source)")
+        say(f"da them {len(added)} anh nguon ({total}/{target} source)")
     elif not enough():
         # Thieu source KHONG phai ly do bo ca timeline — canh khong co hinh
         # rieng se thanh o do, dung nhu duong WebUI.
-        log(job, f"chi co {total}/{target} source doc nhat — se con o do")
+        say(f"chi co {total}/{target} source doc nhat — se con o do")
     return added
 
 
-def automation_media(folder, outputs, title=""):
-    """Danh sach media cho `article_scene_layout()` — TOAN BO anh trong project.
+def red_scene_claims(scenes, stat):
+    """Loi doc cua nhung canh CON DO, lay tu ket qua article_scene_layout().
 
-    Truoc day cho nay truyen `job["outputs"]`, tuc chi may tam anh cua chinh
-    bai bao. Nhung `automation_expand_sources()` chay NGAY TRUOC do va tai ve
-    thêm hang loat anh; nhung tam do khong nam trong `outputs` nen bo ghep
-    khong bao gio nhin thay chung. Do duoc tren mot bai that: 9 anh trong
-    folder ma timeline chi dung 3.
+    `scene_claims` va `scenes` cung sinh ra trong mot vong lap nen chung khop
+    nhau theo chi so. Van kiem lai do dai: `stat` den tu mot ham khac, va mot
+    ngay nao do no lech thi thu im lang nhat co the xay ra la ghim anh vao sai
+    canh — dung thu duoc sinh ra de tranh.
+    """
+    claims = [x for x in (stat or {}).get("scene_claims") or []
+              if isinstance(x, dict)]
+    rows = [x if isinstance(x, dict) else {} for x in (scenes or [])]
+    out = []
+    for index, scene in enumerate(rows):
+        if not scene.get("need") and str(scene.get("src") or ""):
+            continue
+        if index >= len(claims):
+            break
+        claim = claims[index]
+        out.append({"index": index, "at": claim.get("at") or 0,
+                    "dur": claim.get("dur") or scene.get("dur") or 0,
+                    "claim": claim.get("voice") or ""})
+    return out
 
-    Chu thich lay tu `_src_alt.json` — kho do duoc ghi boi ca duong nhap bai
-    lan duong tim source, va no la thu duy nhat noi duoc "tam nay chup gi"
-    (ten file gan nhu luon do may dat).
+
+def automation_scene_fill(job, folder, title, when, scenes, stat, plan, tl,
+                          media_fn=None, texts=()):
+    """Canh nao con do thi dat hang rieng mot tam anh cho no, roi ghep lai.
+
+    Tra ve `(scenes, stat)` MOI (da ghep lai voi anh vua tai). Khong tai duoc
+    tam nao thi tra nguyen cap cu — canh do van la o do, dung luat 4: thieu
+    source thi danh dau, khong xoa timeline va khong nhet bua.
+
+    `media_fn()` phai tra ve danh sach media MOI NHAT (goi lai sau khi da tai
+    them anh). `job` nhan ca dict job lan callable — xem `log_sink()`.
+    """
+    say = log_sink(job)
+    reds = red_scene_claims(scenes, stat)
+    if not reds:
+        return scenes, stat
+    say(f"con {len(reds)} canh chua co hinh — dat hang tim theo tung canh")
+    try:
+        r = scene_sources(folder, reds, title, when,
+                          on_log=lambda m: say(str(m)[:200]))
+    except Exception as exc:
+        say(f"tim theo canh loi: {exc} — giu nguyen o do")
+        return scenes, stat
+    if not r.get("added"):
+        return scenes, stat
+    media = media_fn() if media_fn else layout_media(folder)
+    return article_scene_layout(plan, media, tl, texts, folder=folder)
+
+
+def layout_media(folder, rows=(), outputs=(), title=""):
+    """Danh sach media cho `article_scene_layout()` — MOT ban cho ca hai duong.
+
+    Truoc day co hai ban: route `/api/article-layout` dung danh sach client
+    gui len (co danh dau RELATED, co loc trung crop/dich), con duong automation
+    dung `automation_media()` (quet folder, lay chu thich tu `_src_alt.json`).
+    Hai ban cho ra hai ket qua khac nhau tren cung mot folder, ma ca hai deu
+    goi CUNG mot ham ghep canh — tuc cung mot bai ra hai timeline tuy no di
+    duong nao.
+
+    Ban gop nay lam ca ba viec: nhan `rows` (client) va `outputs` (job) neu co,
+    roi TU quet not moi file con lai trong folder, gan chu thich, danh dau
+    RELATED, va loc cac ban crop/dich cua cung mot anh.
     """
     folder = Path(folder)
-    alts = alt_load(folder)
-    kinds = {}
-    for row in outputs or []:
-        if isinstance(row, dict) and row.get("name"):
-            kinds[str(row["name"])] = row
-    out = []
+    notes = alt_load(folder)
+    try:
+        related = {str(x.get("name")) for x in json.loads(
+            (folder / "_source_articles.json").read_text(encoding="utf-8"))
+            if isinstance(x, dict) and x.get("name")}
+    except (OSError, ValueError, TypeError):
+        related = set()
+    kinds = {str(x["name"]): x for x in (outputs or [])
+             if isinstance(x, dict) and x.get("name")}
+    cd = parse_content_data(folder)
+    generic = title or cd.get("SAPO_HOOK") or cd.get("CAPTION") or ""
+
+    media, have = [], set()
+    for raw in rows or []:
+        if not isinstance(raw, dict):
+            continue
+        name = Path(str(raw.get("name") or "")).name
+        path = folder / name
+        if not name or name in have or not path.is_file():
+            continue
+        row = dict(raw, name=name)
+        if not row.get("alt"):
+            row["alt"] = notes.get(name, "")
+        media.append(row)
+        have.add(name)
     for path in sorted(ENGINE.collect(folder)[3]):
-        name = path.name
+        if path.name in have:
+            continue
+        media.append({"name": path.name,
+                      "alt": notes.get(path.name)
+                             or (kinds.get(path.name) or {}).get("alt")
+                             or generic or path.stem})
+        have.add(path.name)
+    for row in media:
+        path = folder / row["name"]
         video = path.suffix.lower() in ENGINE.VID_EXT
-        row = {"name": name, "kind": "video" if video else "image",
-               "alt": alts.get(name) or (kinds.get(name) or {}).get("alt")
-                      or title or ""}
-        if video:
-            row["dur"] = probe_duration(path)
-        out.append(row)
-    return out
+        row["kind"] = "video" if video else "image"
+        row["dur"] = probe_duration(path) if video else 0
+        row["source_type"] = ("RELATED" if row["name"] in related
+                              else row.get("source_type") or "DIRECT")
+    # Khong dua hai ban crop/dich cua cung mot anh vao matcher. File goc van
+    # nam trong folder de nguoi dung xem/chon tay, nhung timeline tu dong chi
+    # dem va dung ban xuat hien truoc.
+    unique, _, _ = unique_visual_paths([folder / x["name"] for x in media])
+    names = {p.name for p in unique}
+    return [x for x in media if x["name"] in names]
+
+
+def build_article_timeline(folder, plan, tl, texts=(), rows=(), outputs=(),
+                           title="", script="", when=None, voice_total=0.0,
+                           expand=True, fill_red=True, motions=True,
+                           log_to=None):
+    """Buoc 2 → 6 cua che do tu dong, dung chung cho CA duong Lay bai.
+
+        2. `automation_expand_sources()`  tim source theo chu de bai
+        3. `article_scene_layout()`       cat canh theo cau + gan anh
+        4. `automation_scene_fill()`      AI dat hang anh cho tung o do
+        5. `automation_fill_scenes()`     lap not o do bang anh da co
+        6. `automation_motions()`         dat chuyen dong
+
+    Truoc day day la HAI ban: mot ban Python cho automation, mot ban JavaScript
+    cho ban dung (`expandWebArticleSources` / `sceneSourceFill` / `artMotions`).
+    Cung mot bai di hai duong ra hai timeline khac nhau, va moi lan sua luat
+    phai nho sua ca hai — dung cai bay ma luat 2 cua CLAUDE.md noi toi.
+
+    Tra ve `(scenes, info)`. `info` mang ca `stat` cua buoc 3-4 lan so o da
+    lap o buoc 5, de goi ben bao lai cho nguoi dung dung su that.
+    """
+    say = log_sink(log_to)
+    folder = Path(folder)
+    added = []
+    if expand:
+        added = automation_expand_sources(say, folder, title, script, when,
+                                          voice_total) or []
+
+    def media_now():
+        return layout_media(folder, rows, outputs, title)
+
+    scenes, stat = article_scene_layout(plan, media_now(), tl, texts,
+                                        folder=folder)
+    scenes, stat = automation_scene_fill(say, folder, title, when, scenes,
+                                         stat, plan, tl, media_now, texts)
+    def count_red(rows):
+        return sum(1 for s in rows
+                   if isinstance(s, dict) and (s.get("need") or not s.get("src")))
+
+    reds = count_red(scenes)
+    if fill_red and reds:
+        vids = {Path(x).name: True for x in ENGINE.collect(folder)[3]
+                if Path(x).suffix.lower() in ENGINE.VID_EXT}
+        scenes = automation_fill_scenes(folder, scenes, vids)
+    # Dem SAU khi lap, roi tru ra. Lay thang so o do truoc buoc 5 lam so "da
+    # lap" la bao sai: pool cua `automation_fill_scenes()` khong co video, nen
+    # mot project chi co video ngan thi no khong lap duoc o nao ca — ma dong
+    # log van noi da lap.
+    left = count_red(scenes)
+    filled = max(0, reds - left)
+    if filled:
+        say(f"lap not {filled} o do bang anh da co trong project")
+    if left:
+        say(f"con {left} o do khong lap duoc — project chua render duoc")
+    if motions:
+        scenes = automation_motions(folder, scenes)
+    return scenes, {**stat, "added": added, "reds": reds, "filled": filled,
+                    "need": left}
 
 
 def automation_fill_scenes(folder, scenes, vids=None):
@@ -6168,6 +6695,12 @@ def automation_fill_scenes(folder, scenes, vids=None):
             row["src"] = unused.pop(0) if unused else pool[pick % len(pool)]
             row["in"] = 0.0
             row.pop("need", None)
+            # AGENTS.md muc 8: asset khong du bang chung phai duoc DANH DAU,
+            # khong duoc tu goi la direct match. Canh nay dung mot tam anh
+            # khong phai cua no — bo `need` di de render duoc thi phai de lai
+            # dau vet, khong thi ban giao ra nhin y het canh ghep dung.
+            row["visual_quality"] = "NEEDS_REVIEW"
+            row["filled"] = True
             pick += 1
     # 2. pha lap lien tiep. Chi doi khi CON anh chua dung la khong du: het
     # anh moi thi cap lap cuoi cung nam nguyen do (do duoc: pool 4 anh / 8
@@ -6215,15 +6748,23 @@ def automation_motions(folder, scenes, seed=None):
             row["motion"] = "still"
             previous = "still"
             continue
-        menu = ENGINE.motion_menu(path)
-        if index == 0:
-            # Lia ngang chi lay khi no NAM TRONG menu cua chinh anh do: anh doc
-            # lia ngang thi cat mat gan het be cao (xem motion_menu()).
-            pans = [m for m in ("pan_lr", "pan_rl") if m in menu]
-            row["motion"] = rng.choice(pans) if pans else ENGINE.pick_motion(
-                path, rng, None)
-        else:
-            row["motion"] = ENGINE.pick_motion(path, rng, previous)
+        # File khong doc duoc kich thuoc (anh hong, tai ve nua chung) thi
+        # `zoom_room()` chia cho 0. Mot canh nhu vay chi nen dung im, chu khong
+        # duoc lam do ca lan dung timeline: ham nay gio nam tren CA duong ban
+        # dung, nen mot file rac trong folder se thanh loi 500 giua luc nhap
+        # bai va nguoi dung mat sach bo cuc theo loi doc.
+        try:
+            menu = ENGINE.motion_menu(path)
+            if index == 0:
+                # Lia ngang chi lay khi no NAM TRONG menu cua chinh anh do: anh
+                # doc lia ngang thi cat mat gan het be cao (xem motion_menu()).
+                pans = [m for m in ("pan_lr", "pan_rl") if m in menu]
+                row["motion"] = rng.choice(pans) if pans else ENGINE.pick_motion(
+                    path, rng, None)
+            else:
+                row["motion"] = ENGINE.pick_motion(path, rng, previous)
+        except (ZeroDivisionError, ValueError, OSError, RuntimeError):
+            row["motion"] = "still"
         previous = row["motion"]
     return rows
 
@@ -6232,8 +6773,7 @@ def automation_music(folder, voice_total):
     """Chon mot bai nhac nen tu kho dung chung.
 
     Duong automation truoc day luon luu `music: None` — moi video giao ra deu
-    KHONG co nhac nen. Cung cach chon voi telegram_worker: uu tien bai du dai
-    cho ca video de khong phai lap.
+    KHONG co nhac nen. Uu tien bai du dai cho ca video de khong phai lap.
     """
     need = float(voice_total or 0)
     if need <= 0:
@@ -6309,9 +6849,57 @@ def project_video(folder):
 
 
 def run_import_url_job(job_id, url, render=False):
-    """Nhap mot URL da duoc duyet va chot thanh project hoan chinh."""
+    """Nhap mot URL da duoc duyet va chot thanh project hoan chinh.
+
+    Job nay GIU automation lease cua folder tu luc tao project toi luc xong.
+    Lease chinh la thu ve ra giao dien "dang lam": the project ngoai Home co
+    hieu ung + dong "Hệ thống đang tạo tự động tin này · <buoc> · <%>", con
+    trong ban dung thi hien mot moc tooltip dat vao dung khu vuc dang chay
+    (`paintAutomationMarker` / `automationTarget` ben app.js).
+
+    Truoc day chi `run_competitor_timeline_job()` giu lease, nen bat cong tac
+    "Tu dong tao video" hay gui link qua Telegram deu KHONG hien gi ca — video
+    cu the ra, con man hinh thi im lim. Duong Telegram cu tung tu di lay lease
+    qua HTTP, nhung do la mot chu so huu thu hai o mot tien trinh khac: no chi
+    biet nhung gi minh tu goi, khong biet job ben trong dang o buoc nao.
+    """
     job = JOBS[job_id]
     job["status"] = "running"
+    job["stage"], job["area"] = "Đang đọc bài", "source"
+    lock_token = None
+    lock_stop = threading.Event()
+
+    def lock_beat(stage=None, area=None, progress=None):
+        """Cap nhat lease. `folder` chi co sau new_project() — truoc do khong
+        co gi de khoa, va do cung la luc chua co the nao ngoai Home."""
+        if stage is not None:
+            job["stage"] = stage
+        if area is not None:
+            job["area"] = area
+        if not lock_token:
+            return
+        automation_lock_beat(
+            folder, lock_token, job.get("stage"), job.get("area"),
+            progress if progress is not None else job.get("progress"))
+
+    def lock_loop():
+        """Day tien do cua job vao lease moi 3 giay.
+
+        Tien do that nam trong `job["progress"]` (run_article_job va
+        automation_render deu ghi vao do), nen mirror o day thi thanh % tren
+        the project chay muot chu khong nhay theo tung moc.
+        """
+        while not lock_stop.wait(3):
+            try:
+                # Nhap bai ban giao som: `media_done` la moc doi tu "tai media"
+                # sang "doc giong". Cung moc ma duong Telegram cu dung, chi la
+                # gio no nam cung cho voi job.
+                if job.get("media_done") and job.get("area") == "source":
+                    job["stage"], job["area"] = "Đang tạo giọng đọc", "voice"
+                lock_beat()
+            except Exception:
+                pass                    # lease hong khong duoc lam do ca job
+
     try:
         # Mot cua vao cho CA BA loai link. `facebook_fetch()` tra ve dung
         # khuon cua `fetch_article()` (xem docstring cua no) nen toan bo phan
@@ -6343,23 +6931,33 @@ def run_import_url_job(job_id, url, render=False):
         title = (art.get("title") or "").strip() or "Bai moi"
         if not text:
             raise RuntimeError("Bai khong co loi doc.")
-        if ai_status().get("ready"):
-            title, why = automation_rewrite(
-                "hook", title, text[:1200], art.get("site") or "")
-            if why:
-                log(job, why)
-            text, why = automation_rewrite(
-                "script", text, title, art.get("site") or "")
-            if why:
-                log(job, why)
+        # AGENTS.md muc 7: loi doc BAT BUOC phai qua AI viet lai. Chua cau
+        # hinh AI thi dung han o day — de chay tiep la giao ra mot video doc
+        # nguyen van bai bao, dung dieu luat cam. Cho dung nay nam TRUOC
+        # `new_project()` nen chua co folder nao de `don_job()` xoa nham.
+        status = ai_status()
+        if not status.get("ready"):
+            raise RuntimeError(
+                "Chua cau hinh AI viet lai (%s) — khong tu doc nguyen van bai "
+                "bao." % (status.get("why") or "khong ro"))
+        title, _ = automation_rewrite("hook", title, text[:1200],
+                                      art.get("site") or "")
+        text, _ = automation_rewrite("script", text, title,
+                                     art.get("site") or "")
         folder = new_project(title)
         job["folders"] = [str(folder)]
         job["made"] = True
+        lock_token = automation_lock_acquire(
+            folder, job_id, "Đang tải ảnh và video nguồn", "source", 5)
+        job["stage"], job["area"] = "Đang tải ảnh và video nguồn", "source"
+        threading.Thread(target=lock_loop, daemon=True).start()
         images = [dict(x, alt=(x.get("alt") or title).strip())
                   for x in (art.get("images") or []) if isinstance(x, dict)]
         videos = [dict(x, alt=(x.get("alt") or x.get("hint") or title).strip())
                   for x in (art.get("videos") or []) if isinstance(x, dict)]
         script, marks = split_marks(text)
+        # Khong can gui `profile`: `run_article_job()` ep LINK_TTS_PROFILE cho
+        # MOI noi dung tao tu link, ke ca khi goi ben gui giong khac.
         want = {"title": title, "caption": title,
                 "date": art.get("date") or "", "hook": title,
                 "nguon": art.get("site") or "", "script": script,
@@ -6384,16 +6982,14 @@ def run_import_url_job(job_id, url, render=False):
         voice_total = float((voice_out or {}).get("dur") or 0)
         # Tim them anh TRUOC auto_plan(): auto_plan() dung tu collect(folder)
         # nen anh moi phai nam tren dia truoc, khong thi no khong thay.
-        automation_expand_sources(job, folder, title, script,
-                                  art.get("date") or "", voice_total)
-        plan = auto_plan(folder)
-        media = automation_media(folder, job.get("outputs"), title)
-        tl = timeline_load(folder)
-        scenes, _stat = article_scene_layout(plan, media, tl, folder=folder)
-        vids = {Path(x).name: True for x in ENGINE.collect(folder)[3]
-                if Path(x).suffix.lower() in ENGINE.VID_EXT}
-        scenes = automation_fill_scenes(folder, scenes, vids)
-        scenes = automation_motions(folder, scenes)
+        # Toan bo buoc 2 → 6 nam trong MOT ham, dung chung voi duong Lay bai
+        # tren ban dung (route /api/article-timeline). Moi dong log cua no
+        # cung la mot buoc de hien len tooltip.
+        lock_beat("Đang tìm source và dựng timeline theo lời đọc", "timeline")
+        scenes, _info = build_article_timeline(
+            folder, auto_plan(folder), timeline_load(folder),
+            outputs=job.get("outputs"), title=title, script=script,
+            when=art.get("date") or "", voice_total=voice_total, log_to=job)
         make_hook(folder, title, "khongsocho")
         source = (art.get("site") or "").strip()
         if source:
@@ -6418,6 +7014,7 @@ def run_import_url_job(job_id, url, render=False):
         job["kept"] = True
         if render:
             log(job, "Dang render video...")
+            lock_beat("Đang render video", "render")
             job["progress"] = max(int(job.get("progress") or 0), 94)
             out = automation_render(job, folder)
             job["outputs"].append({"name": out.name, "path": str(out),
@@ -6432,6 +7029,13 @@ def run_import_url_job(job_id, url, render=False):
         don_job(job)
         job["progress"] = 100
         job["proc"] = None
+    finally:
+        # Tra lease trong MOI truong hop. Bo quen mot lan la folder do treo
+        # khoa toi khi het han heartbeat, va nguoi dung khong sua duoc timeline
+        # cua chinh minh.
+        lock_stop.set()
+        if lock_token:
+            automation_lock_release(folder, lock_token)
 
 
 def queue_import_url(url, render=False):
@@ -6655,21 +7259,6 @@ def spread_cuts(folder, plan):
                 cur = 0.0                   # het clip thi quay lai dau
             plan[i]["in"] = round(min(cur, max(0.0, vd - d)), 3)
             cur += d
-    return plan
-
-
-def fit_plan(plan, total):
-    """Ep tong thoi luong plan bang dung total (voice co the da doi)."""
-    s = sum(float(x["dur"]) for x in plan)
-    if s <= 0:
-        return plan
-    if abs(s - total) > 0.05:
-        k = total / s
-        for x in plan:
-            x["dur"] = round(float(x["dur"]) * k, 3)
-    # bu sai so lam tron vao canh cuoi
-    drift = total - sum(float(x["dur"]) for x in plan)
-    plan[-1]["dur"] = round(float(plan[-1]["dur"]) + drift, 3)
     return plan
 
 
@@ -7915,17 +8504,6 @@ def map_w2s(wt, st):
     return m
 
 
-def num_val(s):
-    """'5.000' -> 5000 ; '29,99' -> 29.99 ; hong thi 0."""
-    m = re.search(_NUM, s)
-    if not m:
-        return 0.0
-    try:
-        return float(m.group().replace(".", "").replace(",", "."))
-    except ValueError:
-        return 0.0
-
-
 def raw_hints(text):
     """[(loai, dau, cuoi, chu)] tren BAN VIET.
 
@@ -8238,10 +8816,6 @@ def scan_folder(folder):
         "ready": project,
         "project": project,
     }
-
-
-def read_caption(folder):
-    return parse_content_data(folder).get("CAPTION") or None
 
 
 def probe_duration(path):
@@ -9658,9 +10232,8 @@ class Handler(BaseHTTPRequestHandler):
                         # xong, de trang web mo thang ma khong phai quet folder.
                         "video": job.get("video"),
                         "link_kind": job.get("link_kind"),
-                        # Chi worker Telegram biet job render id moi doc duoc
-                        # token lenh nay; queue API cua extension khong bao gio
-                        # tra command_token_hash/token ra ngoai.
+                        # Queue API cua extension khong bao gio tra
+                        # command_token_hash/token ra ngoai.
                         "publish": publish,
                         "publish_errors": list(job.get("publish_errors") or [])})
             if u.path == "/api/jobs":
@@ -9815,22 +10388,6 @@ class Handler(BaseHTTPRequestHandler):
                 except PermissionError as e:
                     return self.send_json({"error": str(e)}, 403)
                 return self.send_json({"ok": True, "token": token})
-            if u.path == "/api/tiktok/telegram-command":
-                if not self.tiktok_local():
-                    return self.send_json({"error": "chi dung tren may cuc bo"}, 403)
-                n = int(self.headers.get("Content-Length", 0))
-                data = json.loads(self.rfile.read(n) or b"{}")
-                try:
-                    job = PUBLISHER.request_action(
-                        data.get("job_id"), data.get("command_token"),
-                        data.get("action"))
-                    return self.send_json({"ok": True, "job": job})
-                except KeyError as e:
-                    return self.send_json({"error": str(e)}, 404)
-                except PermissionError as e:
-                    return self.send_json({"error": str(e)}, 403)
-                except (ValueError, RuntimeError) as e:
-                    return self.send_json({"error": str(e)}, 409)
             if u.path.startswith("/api/tiktok/"):
                 n = int(self.headers.get("Content-Length", 0))
                 data = json.loads(self.rfile.read(n) or b"{}")
@@ -10627,10 +11184,17 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:
                     return self.send_json({"error": f"Visual plan thất bại: {e}"}, 400)
                 return self.send_json(result)
-            if u.path == "/api/article-layout":
-                # Buoc cuoi cua Nhap bai: Voice da co nen moi biet chu nao duoc
-                # doc o giay nao. Cat canh >6s, roi ghep source bang alt anh ↔
-                # loi doc trong dung khoang do. Chi nhan file that trong project.
+            if u.path in ("/api/article-layout", "/api/article-timeline"):
+                # Buoc cuoi cua Nhap bai. `/api/article-timeline` chay CA
+                # chuoi buoc 2 → 6 giong het che do tu dong (tim source theo
+                # chu de, cat canh theo cau, AI dat hang anh cho tung o do,
+                # lap not o do, dat chuyen dong) — mot ban code duy nhat cho
+                # ca hai duong, xem `build_article_timeline()`.
+                #
+                # `/api/article-layout` giu nguyen la buoc 3 don le: no van la
+                # duong ma cac cho khac goi toi (ghep lai sau khi them anh
+                # tay), va o do khong duoc phep tu di tim anh tren mang.
+                whole = u.path.endswith("timeline")
                 n = int(self.headers.get("Content-Length", 0))
                 data = json.loads(self.rfile.read(n) or b"{}")
                 folder = safe_path(data.get("folder", ""))
@@ -10639,70 +11203,35 @@ class Handler(BaseHTTPRequestHandler):
                 plan = data.get("plan")
                 if not isinstance(plan, list):
                     return self.send_json({"error": "plan khong hop le"}, 400)
-                media = []
-                notes = alt_load(folder)
-                try:
-                    related_names = {str(x.get("name")) for x in json.loads(
-                        (folder / "_source_articles.json").read_text(encoding="utf-8"))
-                        if isinstance(x, dict) and x.get("name")}
-                except (OSError, ValueError, TypeError):
-                    related_names = set()
-                for raw in data.get("media") or []:
-                    if not isinstance(raw, dict):
-                        continue
-                    name = Path(str(raw.get("name") or "")).name
-                    p = folder / name
-                    if not name or not p.is_file():
-                        continue
-                    row = dict(raw, name=name)
-                    if not row.get("alt"):
-                        row["alt"] = notes.get(name, "")
-                    row["source_type"] = ("RELATED" if name in related_names
-                                           else row.get("source_type") or "DIRECT")
-                    if p.suffix.lower() in ENGINE.VID_EXT:
-                        row["kind"] = "video"
-                        row["dur"] = probe_duration(p)
-                    else:
-                        row["kind"] = "image"
-                        row["dur"] = 0
-                    media.append(row)
-                # Telegram bo sung source SAU job nhap bai, nen client khong
-                # con giu danh sach output cua job de gui lai. Server la noi
-                # duy nhat thay du ca folder + kho alt: tu dong them moi source
-                # con thieu, khong de matcher roi ve thu tu ten file.
-                have = {x["name"] for x in media}
-                cd = parse_content_data(folder)
-                generic = cd.get("SAPO_HOOK") or cd.get("CAPTION") or ""
-                for p in ENGINE.collect(folder)[3]:
-                    if p.name in have:
-                        continue
-                    if p.suffix.lower() in ENGINE.VID_EXT:
-                        kind, dur = "video", probe_duration(p)
-                    else:
-                        kind, dur = "image", 0
-                    media.append({"name": p.name, "kind": kind, "dur": dur,
-                                  "alt": notes.get(p.name) or generic or p.stem,
-                                  "source_type": ("RELATED" if p.name in related_names
-                                                  else "DIRECT")})
-                # Khong dua hai ban crop/dich cua cung mot anh vao matcher.
-                # File goc van duoc giu de nguoi dung co the xem/chon tay,
-                # nhung timeline tu dong chi dem va dung ban xuat hien truoc.
-                unique_paths, _, _ = unique_visual_paths(
-                    [folder / x["name"] for x in media])
-                unique_names = {p.name for p in unique_paths}
-                media = [x for x in media if x["name"] in unique_names]
                 # The chu vua dat: mep BAT DAU cua chung la mot moc cat dang
                 # uu tien (canh phai doi dung luc chu hien len).
                 texts = [{"at": float(x.get("at") or 0)}
                          for x in (data.get("text") or [])
                          if isinstance(x, dict)]
+                rows = [x for x in (data.get("media") or [])
+                        if isinstance(x, dict)]
+                cd = parse_content_data(folder)
+                title = (str(data.get("title") or "").strip()
+                         or cd.get("SAPO_HOOK") or cd.get("CAPTION") or "")
                 try:
                     tl = timeline_load(folder)
-                    scenes, stat = article_scene_layout(plan, media, tl, texts,
-                                                        folder=folder)
+                    if not whole:
+                        scenes, stat = article_scene_layout(
+                            plan, layout_media(folder, rows), tl, texts,
+                            folder=folder)
+                        return self.send_json({"scenes": scenes, **stat})
+                    lines = []
+                    scenes, stat = build_article_timeline(
+                        folder, plan, tl, texts, rows,
+                        title=title,
+                        script=(cd.get("VOICE_CONTENT") or ""),
+                        when=data.get("when") or article_date(folder),
+                        voice_total=scene_seconds(data.get("voice_total")),
+                        log_to=lines.append)
+                    return self.send_json({"scenes": scenes, **stat,
+                                           "log": lines[-40:]})
                 except RuntimeError as e:
                     return self.send_json({"error": str(e)}, 400)
-                return self.send_json({"scenes": scenes, **stat})
             if u.path == "/api/article-import":
                 n = int(self.headers.get("Content-Length", 0))
                 data = json.loads(self.rfile.read(n) or b"{}")

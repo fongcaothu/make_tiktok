@@ -36,9 +36,12 @@ class RoleLayoutTest(unittest.TestCase):
                    "make_bg.py", "remotion_bridge.py", "vieneu_tts.py"},
         "ingest": {"article.py", "facebook_import.py", "video_understand.py",
                    "media_match.py"},
-        "automation": {"telegram_bot.py", "telegram_worker.py",
-                       "source_finder.py", "source_find_worker.py",
+        # Telegram: Hermes telebot la duong DUY NHAT, va no song ben ngoai
+        # repo (goi vao qua `bin/make-tiktok-api`). Bot/worker Telegram rieng
+        # da bi bo — dung them file nao o day cho Telegram nua.
+        "automation": {"source_finder.py", "source_find_worker.py",
                        "visual_planner.py", "tiktok_publisher.py",
+                       "scene_sourcer.py",
                        "capcut_export.py", "logo_check.py"},
     }
 

@@ -128,7 +128,7 @@ class CompetitorRouteHostGuardTest(unittest.TestCase):
 class HookWindowTest(unittest.TestCase):
     """Heuristic chon hook 5-10s trong footage sach: phai co test, deterministic."""
 
-    def test_picks_denser_window_and_moves_it_to_front(self):
+    def test_picks_the_densest_window(self):
         runs = [(0.0, 20.0)]
         bounds = [(0, 4), (4, 8), (8, 10), (10, 12), (12, 14), (14, 16), (16, 20)]
         win = SF.pick_hook_window(runs, bounds)
@@ -138,17 +138,6 @@ class HookWindowTest(unittest.TestCase):
         self.assertEqual((6.5, 16.5), (win["start"], win["end"]))
         self.assertEqual(10.0, win["window"])
         self.assertEqual(0.5, win["density"])
-        scenes = [{"src": "goc-1.mp4", "in": 0.0, "dur": 20.0, "motion": "still"}]
-        out, moved = SF.apply_hook_window(scenes, win)
-        self.assertTrue(moved)
-        self.assertEqual([10.0, 6.5, 3.5],
-                         [round(s["dur"], 2) for s in out])   # hook + truoc + sau
-        # Khong mat, khong lap: tong thoi luong giu nguyen, cua so chi xuat hien 1 lan.
-        self.assertEqual(20.0, sum(s["dur"] for s in out))
-        self.assertEqual((6.5, 16.5),
-                         (out[0]["in"], round(out[0]["in"] + out[0]["dur"], 2)))
-        timings = [(s["in"], round(s["in"] + s["dur"], 2)) for s in out]
-        self.assertEqual(len(timings), len({t for t in timings}))
 
     def test_best_window_already_at_front_returns_none(self):
         runs = [(0.0, 20.0)]
@@ -159,33 +148,6 @@ class HookWindowTest(unittest.TestCase):
     def test_no_run_long_enough_returns_none(self):
         runs = [(0.0, 3.0), (3.0, 6.0)]
         self.assertIsNone(SF.pick_hook_window(runs, [(0, 3), (3, 6)]))
-
-    def test_apply_hook_window_noop_when_already_first(self):
-        scenes = [{"src": "g.mp4", "in": 0.0, "dur": 20.0}]
-        out, moved = SF.apply_hook_window(scenes, {"start": 0.0, "end": 8.0})
-        self.assertFalse(moved)
-        self.assertIs(out, scenes)
-
-    def test_apply_hook_window_splits_second_scene(self):
-        scenes = [{"src": "g.mp4", "in": 0.0, "dur": 5.0},
-                  {"src": "g.mp4", "in": 5.0, "dur": 20.0}]
-        out, moved = SF.apply_hook_window(scenes, {"start": 12.0, "end": 20.0})
-        self.assertTrue(moved)
-        self.assertEqual(4, len(out))
-        self.assertEqual(25.0, round(sum(s["dur"] for s in out), 2))
-        # Cua so 12-20 o dau; cac phan khac giu nguyen thu tu.
-        self.assertEqual((12.0, 20.0), (out[0]["in"], round(out[0]["in"] + out[0]["dur"], 2)))
-        self.assertEqual((0.0, 5.0), (out[1]["in"], round(out[1]["in"] + out[1]["dur"], 2)))
-        self.assertEqual((5.0, 12.0), (out[2]["in"], round(out[2]["in"] + out[2]["dur"], 2)))
-        self.assertEqual((20.0, 25.0), (out[3]["in"], round(out[3]["in"] + out[3]["dur"], 2)))
-
-    def test_apply_hook_window_invalid_input(self):
-        scenes = [{"src": "g.mp4", "in": 0.0, "dur": 20.0}]
-        for win in (None, {}, {"start": 0, "end": 0.4}, {"start": "x", "end": "y"}):
-            out, moved = SF.apply_hook_window(scenes, win)
-            self.assertFalse(moved)
-            self.assertIs(out, scenes)
-
 
 class CompetitorAutofillTest(unittest.TestCase):
     """Footage ngan hon voice: auto_sources truoc, fallback deterministic sau."""

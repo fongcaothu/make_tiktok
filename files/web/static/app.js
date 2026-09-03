@@ -7753,9 +7753,14 @@ function openArticle(pre, pendName) {
   // Hai luot Gemini PHAI chay tuan tu. Google AI Studio free tier gioi han
   // RPM; chay song song o day tung tao burst 429 khi luong nhap bai cung dang
   // dung chung khoa. Server con co khoa + gian nhip de chan cac tab khac.
+  // Nguyen van bai vua doc ve. Giu lai de biet o chu CON LA ban goc hay da
+  // qua AI — AGENTS.md muc 7 cam doc nguyen van bai bao thanh loi doc.
+  let ARAW = '';
+
   function autoRewrite() {
     const st = $('aist'), un = $('aiundo'), rw = $('airw');
     if (!st) return;
+    ARAW = ($('atext') ? $('atext').value : '').trim();
     // Hang chi cao mot dong, nen chu day du phai co o title moi doc het duoc.
     const say = m => { st.textContent = m; st.title = m; };
     un.onclick = () => {
@@ -7926,6 +7931,24 @@ function openArticle(pre, pendName) {
       $('atext').focus();
       return;
     }
+    // AI viet lai HONG thi truoc day o chu giu nguyen van bai bao, va bam Ap
+    // dung la ban do di thang vao TTS — video doc y nguyen bai bao, dung dieu
+    // AGENTS.md muc 7 cam. Loi cua doRewrite() chi hien mot dong nho o hang
+    // trang thai, rat de khong ai nhin thay.
+    //
+    // Chan o day, va chan bang mot cau hoi chu khong bang mot loi cung: nguoi
+    // dung dang ngoi truoc man hinh, ho co quyen quyet dinh dung nguyen van —
+    // nhung phai la mot lua chon co y thuc, khong phai mot cai truot im lang.
+    if (autoTts && ARAW && text === ARAW) {
+      const nhac = 'Lời đọc vẫn đang là NGUYÊN VĂN bài báo — AI viết lại chưa '
+        + 'chạy được.\n\nBấm “AI viết lại” để thử lại, hoặc tự sửa lời đọc.'
+        + '\n\nVẫn muốn đọc nguyên văn bài báo?';
+      if (!confirm(nhac)) {
+        $('ast').textContent = 'Chưa Áp dụng: lời đọc còn là nguyên văn bài báo.';
+        if ($('airw')) $('airw').style.display = '';
+        return;
+      }
+    }
     if (autoTts && !(TTS && TTS.ready)) {
       $('ast').textContent = 'Chưa thể Áp dụng: ' + (TTS ? TTS.why : 'TTS chưa sẵn sàng.');
       return;
@@ -8022,65 +8045,6 @@ function openArticle(pre, pendName) {
         drawAll(); savePlanSoon();
       };
 
-      const expandWebArticleSources = async () => {
-        const voiceTotal = Math.max(0, +(curInfo && curInfo.voice_dur) || VTOTAL || 0);
-        const date = (ART && ART.date) || '';
-        const originalUrl = (ART && ART.url) || url;
-        const sentences = String(text || '').split(/(?<=[.!?])\s+|\s*[;:]\s+/)
-          .map(s => s.trim().split(/\s+/).slice(0, 14).join(' '))
-          .filter(s => s.split(/\s+/).length >= 4);
-        const queries = [...new Set([title, ...sentences].map(s => String(s || '').trim())
-          .filter(Boolean))].slice(0, 7);
-        let total = 0, target = 1, added = 0;
-        toast('Đang tìm thêm source theo bài liên quan...');
-        for (const q of queries.slice(0, 2)) {
-          const r = await api('/api/auto-articles', {method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({folder: cur, q, voice_total: voiceTotal,
-              when: date, original_url: originalUrl, max_articles: 10})});
-          total = +(r.total || total); target = +(r.target || target);
-          added += (r.added || []).length;
-          if (total >= target) break;
-        }
-        if (total < target) {
-          toast(`Mới có ${total}/${target} source — đang tìm theo từng ý...`);
-          for (const q of queries) {
-            const r = await api('/api/auto-sources', {method: 'POST',
-              headers: {'Content-Type': 'application/json'},
-              body: JSON.stringify({folder: cur, q, voice_total: voiceTotal,
-                when: date, strict_recent: false})});
-            total = +(r.total || total); target = +(r.target || target);
-            added += (r.added || []).length;
-            if (total >= target) break;
-          }
-        }
-        // Thieu source thi BAO, khong xoa timeline.
-        //
-        // Cho nay truoc day dat `PLAN = []`, luu, roi `throw`. Cu nem do cat
-        // ngang `finishDeck()` TRUOC `autoTextFromMarks()` va
-        // `/api/article-layout`, nen ket qua khong phai "Canh chinh de trong"
-        // ma la MAT SACH: khong cat canh theo cau voice, khong the chu, khong
-        // mot timestamp nao — dung trieu chung "gui link xong no dung lai,
-        // khong tao timestamp". Va plan rong thi cung khong render duoc.
-        //
-        // Du dinh ban dau ("tha de trong con hon lap anh") van giu, nhung
-        // dien dat bang dung co che da co san cho viec do: canh khong xin
-        // duoc source rieng se mang `need: true` — o do ke soc tren timeline,
-        // `/api/render` tu choi render, va bam vao la mo thang popup tim
-        // source. Nguoi dung giu duoc ca bo cuc theo loi doc va biet chinh
-        // xac con thieu bao nhieu o.
-        if (total < target) {
-          toast(`Mới có ${total}/${target} source độc nhất — những cảnh chưa `
-                + `có hình sẽ là ô đỏ, bấm vào để tìm thêm.`);
-        }
-        if (added) {
-          curInfo = await api('/api/folder?path=' + encodeURIComponent(cur));
-          await loadPlan(true);
-          artMotions(0);
-        }
-        return {total, target, added};
-      };
-
       const finishDeck = async d => {
         const outputs = d.outputs || [];
         const madeVoice = outputs.find(o => o.kind === 'voice');
@@ -8093,31 +8057,41 @@ function openArticle(pre, pendName) {
           // retime() chi dung DO DAI, khong dung danh sach canh lan chuyen dong
           // artMotions() vua dat. Da co canh san thi khong duoc cham toi.
           if (fresh && PLAN.length) retime();
-          // Nut "Lay bai" tren WebUI khong di qua telegram_worker. Tu mo rong
-          // source ngay tai day truoc khi article-layout gan anh vao tung cau.
-          // Neu khong du visual doc nhat thi dung, khong de timeline 7 canh
-          // luan phien 1-2 anh goc nhu mot ket qua da hoan tat.
-          if (fresh && PLAN.length) await expandWebArticleSources();
           // Timeline tra ve la da co san the chu, khong qua buoc duyet ghost.
+          // Phai dat TRUOC /api/article-timeline: mep bat dau cua the chu la
+          // mot moc cat duoc uu tien, server can chung de chia canh.
           nTx = await autoTextFromMarks();
-          // Cat lai track Canh chinh + gan source, CA HAI o mot cho: server co
-          // `_voice_timeline.json` nen biet moi cau bat dau o giay nao.
+          // MOT lan goi cho ca chuoi buoc 2 → 6, dung cung ham voi che do tu
+          // dong (`build_article_timeline`): tim source theo chu de bai, cat
+          // canh theo ranh gioi cau cua giong doc, AI dat hang anh cho tung o
+          // do, lap not o do bang anh da co, roi dat chuyen dong.
           //
-          // Truoc day day la HAI buoc, va ca hai deu khong biet gi ve loi doc:
-          // cutScenesToText() cat tai moi mep the chu (san chi 0,6s), roi
-          // article_scene_parts() bam tiep moi canh >6s thanh doan 3-5s. Ket
-          // qua la canh vun ra rat nho va vach cat roi vao giua cau. Gio moc
-          // cat la ranh gioi CAU cua chinh giong doc — xem voice_scene_cuts().
+          // Truoc day day la BA lan goi rieng o day cong ba ham JS
+          // (expandWebArticleSources / sceneSourceFill / artMotions) viet lai
+          // dung nhung luat da co ben Python. Cung mot bai di hai duong ra hai
+          // timeline khac nhau, va moi lan sua luat phai nho sua ca hai chO.
           if (fresh && PLAN.length) {
             const media = outputs.filter(o => o.kind !== 'voice' && o.name);
+            const voiceTotal = Math.max(0, +(curInfo && curInfo.voice_dur)
+                                           || VTOTAL || 0);
             try {
-              lay = await api('/api/article-layout', {method: 'POST',
+              toast('Đang tìm source và dựng timeline theo lời đọc...');
+              lay = await api('/api/article-timeline', {method: 'POST',
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({folder: cur, plan: PLAN, media,
-                  text: TX.map(c => ({at: c.at}))})});
+                  text: TX.map(c => ({at: c.at})),
+                  title: (ART && ART.title) || '',
+                  when: (ART && ART.date) || '',
+                  voice_total: voiceTotal})});
               if (Array.isArray(lay.scenes) && lay.scenes.length) {
+                // Server vua tai them anh va vua dat chuyen dong — nap lai
+                // danh sach file TRUOC khi ve, va KHONG goi artMotions() nua
+                // (goi la ghi de dung phan server vua dat).
+                curInfo = await api('/api/folder?path=' + encodeURIComponent(cur));
+                const pd = await api('/api/plan?path=' + encodeURIComponent(cur));
+                MENUS = pd.menus; ALLM = pd.all; VIDS = pd.vids || {};
+                ZOOM = pd.zoom || {}; BVIDS = pd.bvids || {};
                 PLAN = lay.scenes;
-                artMotions(0);
                 nNeed = PLAN.filter(x => x.need).length;
               }
             } catch (e) {
@@ -8134,6 +8108,10 @@ function openArticle(pre, pendName) {
         const bits = [];
         if (nTx) bits.push(`Đã đặt ${nTx} thẻ chữ`);
         if (lay && lay.scenes) bits.push(`${lay.scenes.length} cảnh theo lời đọc`);
+        // `filled` = so o khong xin duoc anh rieng nen phai lap bang anh da co
+        // trong project. Noi ra chu khong im lang: day la nhung canh dang duoc
+        // dung tam mot tam anh khong phai cua no.
+        if (lay && lay.filled) bits.push(`${lay.filled} cảnh lấp bằng ảnh sẵn có`);
         if (nNeed) bits.push(`${nNeed} ô cần thêm source`);
         if (bits.length) toast(bits.join(' · ') + ' — xoá cái không cần.');
       };

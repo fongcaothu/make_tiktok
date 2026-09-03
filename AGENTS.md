@@ -26,13 +26,21 @@ Trong project này luôn trả lời người dùng bằng tiếng Việt.
 
 ## 2. Sửa code và bảo mật
 
-### 2.0 Hermes telebot — KHÔNG được sửa code (khoá)
+### 2.0 Hermes telebot — telebot DUY NHẤT, và KHÔNG được sửa code (khoá)
+
+*(chốt 2026-09-03)* Không còn bot Telegram nào khác. `telegram_bot.py` và
+`telegram_worker.py` đã bị xoá khỏi repo, LaunchAgent `com.make_tiktok.telegram`
+đã gỡ và `disable`. Thêm lại một bot Telegram thứ hai là vi phạm mục này: hai
+bot cùng long-poll một token thì Telegram trả 409 cho bên đến sau, và đó là
+đúng thứ đã làm bot cũ chết âm thầm.
 
 Hermes telebot chỉ có đúng ba việc, ngoài ra không được đụng vào gì khác:
 
 1. Nhận link (báo / Facebook / video đối thủ) rồi chạy pipeline **Tự động tạo
    video** của hệ thống qua cầu nối ở mục 1.
-2. Kiểm tra tiến trình bằng `status`, `projects`, `jobs`, `job <id>`.
+2. Kiểm tra tiến trình bằng `status`, `projects`, `jobs`, `job <id>` — job xong
+   thì khoá `video` trong `job <id>` chính là đường dẫn MP4 để **gửi lại cho
+   người dùng qua Telegram**. Đó là điểm kết thúc nhiệm vụ.
 3. Tìm bài báo theo yêu cầu của người dùng và gửi đề xuất.
 
 Cấm Hermes telebot:
@@ -153,6 +161,11 @@ python3 files/engine/make_tiktok.py "<folder>" --plan "<plan.json>" --out "<outd
   nếu chưa được viết lại phù hợp.
 - Gemini là luồng **AI viết lại**. Output rỗng, bị cắt hoặc làm sai cụm số quan
   trọng phải thành lỗi; không tự rơi về bản bài gốc để đọc.
+  Chỗ thi hành: `automation_rewrite()` trong `webui.py` — nó **ném lỗi**, và
+  `run_import_url_job()` dừng ngay khi chưa cấu hình AI. Cả ba đường (bàn
+  dựng, tự động, Telegram) đều đi qua đó. Lệnh gọi phải nằm **trước**
+  `new_project()`: đã có lần lỗi rewrite bay ra khi folder đã tạo và
+  `don_job()` xoá sạch cả ảnh lẫn giọng đã dựng (log bot 2026-08-29).
 - Nội dung cuối trong textarea, profile và tốc độ phải được lưu để lần sau mở
   lại đúng trạng thái. Không lưu API key vào project.
 

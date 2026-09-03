@@ -4,10 +4,13 @@ Day la duong CHAY THAT khi gui link cho bot Hermes — khong phai
 telegram_worker.py. Bon loi duoi day deu tung nam tren duong nay va deu
 khong co test nao che.
 """
+import json
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -20,27 +23,68 @@ if getattr(webui, "ENGINE", None) is None:
     webui.ENGINE = webui.load_engine(ROOT / "files" / "engine" / "make_tiktok.py")
 
 
-class AutomationRewriteTest(unittest.TestCase):
-    """Rewrite hong KHONG duoc giet job — job chet thi don_job() xoa ca folder."""
+def fake_voice_timeline(folder, total=12.0, parts=3):
+    """`voice.wav` gia + `_voice_timeline.json` khop van tay cua no.
 
-    def test_failure_keeps_original_text(self):
+    `timeline_load()` doi ca hai: khong co wav thi no nem "Chua co voice.wav",
+    con sai `sig` thi no di TINH LAI bang cach doc file am thanh that.
+    """
+    folder = Path(folder)
+    (folder / "voice.wav").write_bytes(b"RIFF0000WAVEfmt ")
+    step = total / parts
+    (folder / webui.TL_FILE).write_text(json.dumps({
+        "sig": webui.voice_sig(folder), "dur": total,
+        "segments": [{"at": round(i * step, 3), "dur": round(step, 3)}
+                     for i in range(parts)],
+        "words": [{"at": round(i * total / 24, 3), "w": f"chu{i}"}
+                  for i in range(24)],
+    }), encoding="utf-8")
+
+
+class AutomationRewriteTest(unittest.TestCase):
+    """AGENTS.md muc 7: AI viet lai hong phai THANH LOI, khong doc bai goc.
+
+    Ban truoc giu ban goc va chi ghi log — tuc mot lan rewrite truot la video
+    giao ra doc nguyen van bai bao. Doi lai cho nghiem ngat nay khi Telegram
+    chuyen sang goi chung pipeline: truoc do chi rieng telegram_worker bat
+    loi, gio ca ba duong deu di qua day.
+    """
+
+    def test_failure_is_an_error_not_a_fallback(self):
         with mock.patch.object(webui, "ai_rewrite",
                                side_effect=RuntimeError("lam doi chu so")):
-            out, why = webui.automation_rewrite("script", "Ban goc 15%", "t", "s")
-        self.assertEqual(out, "Ban goc 15%")
-        self.assertIn("giu ban goc", why)
+            with self.assertRaisesRegex(RuntimeError, "lam doi chu so"):
+                webui.automation_rewrite("script", "Ban goc 15%", "t", "s")
 
-    def test_empty_output_keeps_original_text(self):
+    def test_empty_output_is_an_error(self):
         with mock.patch.object(webui, "ai_rewrite", return_value="   "):
-            out, why = webui.automation_rewrite("hook", "Tieu de goc", "t", "s")
-        self.assertEqual(out, "Tieu de goc")
-        self.assertIn("giu ban goc", why)
+            with self.assertRaisesRegex(RuntimeError, "tra ve rong"):
+                webui.automation_rewrite("hook", "Tieu de goc", "t", "s")
 
     def test_success_uses_rewritten_text(self):
         with mock.patch.object(webui, "ai_rewrite", return_value=" Ban moi "):
             out, why = webui.automation_rewrite("script", "cu", "t", "s")
         self.assertEqual(out, "Ban moi")
         self.assertEqual(why, "")
+
+    def test_import_stops_before_creating_a_folder_when_ai_is_off(self):
+        """Chua co AI thi dung TRUOC new_project() — khong de lai folder rac."""
+        job = {"status": "queued", "progress": 0, "log": [], "outputs": [],
+               "folders": [], "made": False, "saved": [], "kept": False,
+               "proc": None, "cancel": False, "video": None}
+        with (mock.patch.dict(webui.JOBS, {"jid": job}, clear=False),
+              mock.patch.object(webui.ART, "fetch_article",
+                                return_value={"title": "T", "text": "than bai",
+                                              "images": [], "videos": []}),
+              mock.patch.object(webui, "ai_status",
+                                return_value={"ready": False, "why": "chua co khoa"}),
+              mock.patch.object(webui, "new_project") as made,
+              mock.patch.object(webui, "don_job")):
+            webui.run_import_url_job("jid", "https://example.com/bai")
+        made.assert_not_called()
+        self.assertEqual("error", job["status"])
+        self.assertTrue(any("nguyen van bai bao" in x for x in job["log"]),
+                        job["log"])
 
 
 class AutomationFillScenesTest(unittest.TestCase):
@@ -217,13 +261,19 @@ class AutomationExpandTest(unittest.TestCase):
         self.assertTrue(any("o do" in x for x in self.job["log"]), self.job["log"])
 
 
-class AutomationMediaTest(unittest.TestCase):
-    """Bo ghep phai nhin thay MOI anh trong project, khong chi anh cua bai."""
+class LayoutMediaTest(unittest.TestCase):
+    """Bo ghep phai nhin thay MOI anh trong project, khong chi anh cua bai.
+
+    `layout_media()` la ban GOP: truoc day duong automation dung mot bo rieng,
+    con route `/api/article-layout` dung mot khoi dung san khac. Hai bo cho ra
+    hai danh sach khac nhau tren cung mot folder roi cung di vao mot ham ghep
+    canh — tuc cung mot bai ra hai timeline tuy no di duong nao.
+    """
 
     def setUp(self):
         self.d = Path(tempfile.mkdtemp(prefix="automd_", dir=ROOT))
-        for n in ("goc.jpg", "tim-them.jpg"):
-            (self.d / n).write_bytes(b"x")
+        for index, n in enumerate(("goc.jpg", "tim-them.jpg")):
+            (self.d / n).write_bytes(b"x" * (index + 1))
         (self.d / "_src_alt.json").write_text(
             '{"tim-them.jpg": "Anh tim them ve chu de"}', encoding="utf-8")
 
@@ -234,18 +284,18 @@ class AutomationMediaTest(unittest.TestCase):
         """`automation_expand_sources()` chay TRUOC va tai them anh; nhung anh
         do khong nam trong job['outputs']."""
         outputs = [{"name": "goc.jpg", "kind": "image", "alt": "anh goc"}]
-        names = [m["name"] for m in webui.automation_media(self.d, outputs)]
+        names = [m["name"] for m in webui.layout_media(self.d, outputs=outputs)]
         self.assertIn("tim-them.jpg", names)
         self.assertIn("goc.jpg", names)
 
     def test_alt_comes_from_the_alt_store(self):
         rows = {m["name"]: m["alt"]
-                for m in webui.automation_media(self.d, [], "tieu de")}
+                for m in webui.layout_media(self.d, title="tieu de")}
         self.assertEqual("Anh tim them ve chu de", rows["tim-them.jpg"])
 
     def test_falls_back_to_title_when_no_alt_is_known(self):
         rows = {m["name"]: m["alt"]
-                for m in webui.automation_media(self.d, [], "tieu de bai")}
+                for m in webui.layout_media(self.d, title="tieu de bai")}
         self.assertEqual("tieu de bai", rows["goc.jpg"])
 
 
@@ -478,6 +528,259 @@ class ProjectVideoTest(unittest.TestCase):
         _t.sleep(0.02)
         (self.d / "moi_tiktok.mp4").write_bytes(b"x")
         self.assertEqual("moi_tiktok.mp4", webui.project_video(self.d).name)
+
+
+
+
+class BuildArticleTimelineTest(unittest.TestCase):
+    """MOT ban code cho ca hai duong: che do tu dong va nut Lay bai.
+
+    Truoc day duong ban dung viet lai cac buoc nay bang JavaScript
+    (`expandWebArticleSources` / `sceneSourceFill` / `artMotions`). Hai ban
+    cho ra hai timeline khac nhau tren cung mot bai, va do la thu khong bao
+    gio tu bao loi — no chi hien ra o ban render.
+    """
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp(prefix="autotl_", dir=ROOT))
+        webui.init_project(self.d)
+        # Ba "anh" khac byte nhau: unique_visual_paths() loai ban trung byte,
+        # nen ba file cung noi dung se rut lai con mot.
+        for index, name in enumerate(("a.jpg", "b.jpg", "c.jpg")):
+            (self.d / name).write_bytes(b"x" * (index + 1))
+        fake_voice_timeline(self.d)
+        self.plan = [{"src": "a.jpg", "in": 0.0, "dur": 12.0, "motion": "still"}]
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def build(self, **kw):
+        """Chay that ca chuoi, chi cat hai buoc RA MANG."""
+        kw.setdefault("expand", False)
+        with mock.patch.object(webui, "scene_sources",
+                               return_value={"added": [], "pinned": 0,
+                                             "missed": 0, "shots": []}):
+            return webui.build_article_timeline(
+                self.d, self.plan, webui.timeline_load(self.d), **kw)
+
+    def test_runs_the_five_steps_in_order(self):
+        seen = []
+        with (mock.patch.object(webui, "automation_expand_sources",
+                                side_effect=lambda *a, **k: seen.append("expand") or []),
+              mock.patch.object(webui, "scene_sources",
+                                side_effect=lambda *a, **k: seen.append("scene") or
+                                {"added": []}),
+              mock.patch.object(webui, "automation_fill_scenes",
+                                side_effect=lambda f, s, v=None: seen.append("fill") or s),
+              mock.patch.object(webui, "automation_motions",
+                                side_effect=lambda f, s, seed=None: seen.append("motion") or s)):
+            webui.build_article_timeline(self.d, self.plan,
+                                         webui.timeline_load(self.d))
+        self.assertEqual("expand", seen[0])
+        self.assertEqual("motion", seen[-1])
+
+    def test_cuts_scenes_by_the_voice_not_by_file_count(self):
+        scenes, info = self.build()
+        self.assertGreater(len(scenes), len(self.plan))
+        self.assertAlmostEqual(12.0, sum(s["dur"] for s in scenes), places=2)
+        self.assertIn("scene_claims", info)
+
+    def test_no_red_cell_survives_when_images_exist(self):
+        scenes, info = self.build()
+        self.assertEqual(0, info["need"])
+        self.assertTrue(all(s.get("src") and not s.get("need") for s in scenes))
+
+    def test_filled_counts_only_what_was_really_filled(self):
+        """Khong lap duoc o nao thi `filled` phai la 0, khong phai so o do."""
+        empty = Path(tempfile.mkdtemp(prefix="autotl0_", dir=ROOT))
+        try:
+            webui.init_project(empty)
+            fake_voice_timeline(empty)
+            with mock.patch.object(webui, "scene_sources",
+                                   return_value={"added": []}):
+                scenes, info = webui.build_article_timeline(
+                    empty, [{"src": "", "in": 0.0, "dur": 12.0}],
+                    webui.timeline_load(empty), expand=False)
+            self.assertEqual(0, info["filled"])
+            self.assertEqual(info["reds"], info["need"])
+        finally:
+            shutil.rmtree(empty, ignore_errors=True)
+
+    def test_expand_flag_really_gates_the_network_step(self):
+        with mock.patch.object(webui, "automation_expand_sources") as expand:
+            self.build(expand=False)
+        expand.assert_not_called()
+
+    def test_search_failure_still_returns_a_timeline(self):
+        with (mock.patch.object(webui, "automation_expand_sources",
+                                side_effect=RuntimeError("mang hong")),
+              mock.patch.object(webui, "scene_sources",
+                                side_effect=RuntimeError("mang hong"))):
+            with self.assertRaises(RuntimeError):
+                webui.build_article_timeline(self.d, self.plan,
+                                             webui.timeline_load(self.d))
+        # scene_sources hong thi da duoc bat ben trong; chi buoc 2 la nem ra.
+        with mock.patch.object(webui, "scene_sources",
+                               side_effect=RuntimeError("mang hong")):
+            scenes, info = webui.build_article_timeline(
+                self.d, self.plan, webui.timeline_load(self.d), expand=False)
+        self.assertTrue(scenes)
+
+    def test_unreadable_image_does_not_kill_the_pipeline(self):
+        """File anh hong chi lam canh do dung im, khong lam do ca timeline.
+
+        Ham dat chuyen dong gio nam tren CA duong ban dung: mot file rac trong
+        folder tung lam `zoom_room()` chia cho 0 va bien ca lan nhap bai thanh
+        loi 500.
+        """
+        (self.d / "hong.jpg").write_bytes(b"khong phai anh")
+        scenes, _ = self.build()
+        self.assertTrue(scenes)
+        self.assertTrue(all(s.get("motion") for s in scenes))
+
+
+class ArticleTimelineRouteTest(unittest.TestCase):
+    """Route cua ban dung phai ra ĐUNG ket qua cua che do tu dong."""
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp(prefix="autotlr_", dir=ROOT))
+        webui.init_project(self.d)
+        for index, name in enumerate(("a.jpg", "b.jpg", "c.jpg")):
+            (self.d / name).write_bytes(b"y" * (index + 1))
+        fake_voice_timeline(self.d)
+        self.server = webui.ThreadingHTTPServer(("127.0.0.1", 0), webui.Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.server.server_port}"
+
+    def tearDown(self):
+        self.server.shutdown()
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def post(self, path, payload):
+        req = urllib.request.Request(
+            self.base + path, data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return json.loads(r.read())
+
+    def test_deck_route_matches_the_automation_call(self):
+        plan = [{"src": "a.jpg", "in": 0.0, "dur": 12.0, "motion": "still"}]
+        stub = {"added": [], "pinned": 0, "missed": 0, "shots": []}
+        with (mock.patch.object(webui, "automation_expand_sources",
+                                return_value=[]),
+              mock.patch.object(webui, "scene_sources", return_value=stub)):
+            direct, _ = webui.build_article_timeline(
+                self.d, plan, webui.timeline_load(self.d))
+            r = self.post("/api/article-timeline",
+                          {"folder": str(self.d), "plan": plan, "media": [],
+                           "text": [], "voice_total": 12.0})
+        self.assertEqual([(s["src"], round(s["dur"], 3)) for s in direct],
+                         [(s["src"], round(s["dur"], 3)) for s in r["scenes"]])
+
+    def test_plain_layout_route_never_goes_to_the_network(self):
+        """`/api/article-layout` van la buoc 3 don le — khong duoc tim source."""
+        with (mock.patch.object(webui, "automation_expand_sources") as expand,
+              mock.patch.object(webui, "scene_sources") as scene):
+            r = self.post("/api/article-layout",
+                          {"folder": str(self.d),
+                           "plan": [{"src": "a.jpg", "dur": 12.0}],
+                           "media": [], "text": []})
+        expand.assert_not_called()
+        scene.assert_not_called()
+        self.assertTrue(r["scenes"])
+
+
+class AutomationLeaseTest(unittest.TestCase):
+    """Job tu dong phai GIU lease — do la thu ve ra giao dien "dang lam".
+
+    The project ngoai Home lay `automation` tu `automation_lock_public()` de
+    bat hieu ung + dong "Hệ thống đang tạo tự động tin này · <buoc> · <%>",
+    con ban dung lay dung lease do de dat moc tooltip vao khu vuc dang chay.
+    Truoc day chi job video doi thu giu lease, nen bat cong tac tu dong hay
+    gui link cho Telegram deu khong hien gi ca.
+    """
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp(prefix="autolease_", dir=ROOT))
+        webui.init_project(self.d)
+        self.job = {"status": "queued", "progress": 0, "log": [], "outputs": [],
+                    "folders": [], "made": False, "saved": [], "kept": False,
+                    "proc": None, "cancel": False, "video": None}
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def run_job(self, render=False, article=None, boom=None):
+        article = article or {"title": "Tin thu", "text": "than bai " * 30,
+                              "url": "https://example.com/bai", "site": "Bao",
+                              "images": [], "videos": []}
+        seen = []
+
+        def fake_article_job(job_id, folder, url, images, want, videos):
+            seen.append(dict(webui.automation_lock_public(folder)))
+            (Path(folder) / "a.jpg").write_bytes(b"x")
+            webui.JOBS[job_id]["status"] = "done"
+            webui.JOBS[job_id]["progress"] = 60
+            webui.JOBS[job_id]["outputs"] = [
+                {"name": "voice.wav", "kind": "voice", "dur": 12.0}]
+
+        def fake_build(*a, **k):
+            seen.append(dict(webui.automation_lock_public(self.d)))
+            if boom:
+                raise RuntimeError(boom)
+            return [{"src": "a.jpg", "dur": 4.0, "in": 0.0}], {}
+
+        def fake_render(job, folder):
+            seen.append(dict(webui.automation_lock_public(folder)))
+            out = Path(folder) / "x_tiktok.mp4"
+            out.write_bytes(b"x")
+            return out
+
+        # `auto_plan()` va `timeline_load()` doc voice.wav THAT bang ffprobe;
+        # bai kiem nay chi quan tam toi lease nen cat hai cho do ra.
+        with (mock.patch.dict(webui.JOBS, {"jid": self.job}, clear=False),
+              mock.patch.object(webui.ART, "fetch_article", return_value=article),
+              mock.patch.object(webui, "ai_status", return_value={"ready": True}),
+              mock.patch.object(webui, "auto_plan",
+                                return_value=[{"src": "a.jpg", "dur": 4.0, "in": 0.0}]),
+              mock.patch.object(webui, "timeline_load", return_value={"dur": 12.0}),
+              mock.patch.object(webui, "automation_render", fake_render),
+              mock.patch.object(webui, "automation_rewrite",
+                                side_effect=lambda kind, text, a, b: (text, "")),
+              mock.patch.object(webui, "new_project", return_value=self.d),
+              mock.patch.object(webui, "run_article_job", fake_article_job),
+              mock.patch.object(webui, "build_article_timeline", fake_build),
+              mock.patch.object(webui, "automation_music", return_value=[]),
+              mock.patch.object(webui, "make_hook"),
+              mock.patch.object(webui, "make_nguon"),
+              mock.patch.object(webui, "don_job")):
+            webui.run_import_url_job("jid", "https://example.com/bai", render)
+        return seen
+
+    def test_lease_is_held_while_the_job_runs(self):
+        seen = self.run_job()
+        self.assertEqual("done", self.job["status"], self.job["log"])
+        self.assertTrue(seen and all(x["locked"] for x in seen),
+                        f"lease phai song suot job: {seen}")
+
+    def test_stage_names_follow_the_step(self):
+        seen = self.run_job(render=True)
+        self.assertEqual("done", self.job["status"], self.job["log"])
+        self.assertEqual(["source", "timeline", "render"],
+                         [x["area"] for x in seen])
+        self.assertEqual("Đang tải ảnh và video nguồn", seen[0]["stage"])
+        self.assertIn("dựng timeline", seen[1]["stage"])
+        self.assertEqual("Đang render video", seen[2]["stage"])
+
+    def test_lease_is_released_when_the_job_finishes(self):
+        self.run_job()
+        self.assertFalse(webui.automation_lock_public(self.d)["locked"])
+
+    def test_lease_is_released_even_when_the_job_fails(self):
+        """Bo quen mot lan la folder do treo khoa, nguoi dung khong sua duoc."""
+        self.run_job(boom="tim source hong")
+        self.assertEqual("error", self.job["status"])
+        self.assertFalse(webui.automation_lock_public(self.d)["locked"])
 
 
 if __name__ == "__main__":

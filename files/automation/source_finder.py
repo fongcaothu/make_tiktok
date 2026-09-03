@@ -298,6 +298,89 @@ def pick_source_family(families, repeat_runs):
     return families[0]
 
 
+# ---- gom them cac GOC MAY khac cua cung ban ghi --------------------------
+# `cluster_families()` gom theo mau/bo cuc, nen mot ban ghi quay hai goc may
+# (hoac cat sang can canh roi quay lai) ra HAI cum khac nhau — va ban cu chi
+# giu cum dai nhat, tuc vut di mot nua footage goc. Nguoc lai, b-roll/meme
+# doi thu chen vao cung la mot cum "khac".
+#
+# Phan biet hai thu do bang hai dau hieu do duoc, khong phai bang mau sac:
+#
+#   1. **Nam XEN GIUA cum chinh.** Mot goc may khac cua cung ban ghi luon bi
+#      ke giua cac doan cua cum chinh (truoc no co doan cum chinh, sau no
+#      cung co). B-roll chen vao thi thuong nam o dau/cuoi, hoac thanh mot
+#      khoi lien tuc rieng.
+#   2. **Doan DU DAI.** Mot goc may that duoc de chay vai giay; meme/b-roll
+#      chen la nhung lat 1-2 giay.
+ANGLE_MIN_SEC = 2.5        # mot doan cua cum phu phai dai bay nhieu
+ANGLE_MIN_SHARE = 0.10     # va ca cum phai chiem bay nhieu so voi cum chinh
+
+
+def merge_side_families(families, bounds, main=None):
+    """Cum chinh + cac cum GOC MAY khac cua cung ban ghi.
+
+    Tra ve list chi so doan (da sap xep). Khong co cum phu nao du dieu kien
+    thi tra dung cum chinh — day la truong hop hay gap nhat, va no phai giong
+    het hanh vi cu.
+    """
+    if not families:
+        return []
+    main = main or families[0]
+    keep = set(main.get("segments") or [])
+    if not keep:
+        return []
+    lo, hi = min(keep), max(keep)
+    main_total = float(main.get("total") or 0) or 1.0
+    for fam in families:
+        segs = [i for i in (fam.get("segments") or [])]
+        if not segs or set(segs) & keep:
+            continue
+        if not all(lo < i < hi for i in segs):       # phai nam XEN GIUA
+            continue
+        if float(fam.get("total") or 0) < ANGLE_MIN_SHARE * main_total:
+            continue
+        lengths = [bounds[i][1] - bounds[i][0] for i in segs
+                   if 0 <= i < len(bounds)]
+        if not lengths or min(lengths) < ANGLE_MIN_SEC:
+            continue
+        keep.update(segs)
+    return sorted(keep)
+
+
+# ---- lam sach danh sach run ---------------------------------------------
+# Bo do canh cat o nguong thap (0.06) de khong bo sot cat mem, nen mot canh
+# lien tuc hay bi bam thanh nhieu doan sat nhau. Giu nguyen thi timeline day
+# nhung canh 0,4s — nhin ra la giat, chu khong phai "cat nhanh".
+RUN_MERGE_GAP = 0.75       # hai run cach nhau duoi bay nhieu la MOT run
+RUN_MIN_SEC = 1.0          # run ngan hon the la mot cai chop, khong phai canh
+
+
+def tidy_runs(runs, gap=RUN_MERGE_GAP, floor=RUN_MIN_SEC):
+    """Noi cac run sat nhau, roi bo cac manh vun. Giu thu tu thoi gian."""
+    rows = []
+    for a, b in runs or []:
+        try:
+            a, b = float(a), float(b)
+        except (TypeError, ValueError):
+            continue
+        if b > a:
+            rows.append((a, b))
+    rows.sort()
+    merged = []
+    for a, b in rows:
+        if merged and a - merged[-1][1] <= gap:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    out = [(round(a, 3), round(b, 3)) for a, b in merged if b - a >= floor]
+    # Vut sach thi thoi giu lai manh dai nhat con hon tra ve rong: khong con
+    # run nao la ca job doi thu roi ve "khong cat duoc".
+    if not out and merged:
+        a, b = max(merged, key=lambda r: r[1] - r[0])
+        out = [(round(a, 3), round(b, 3))]
+    return out
+
+
 def pick_hook_window(runs, bounds, lo=5.0, hi=10.0):
     """Chon cua so 5-10s trong footage SACH dang mo dau nhat de lam hook.
 
@@ -343,61 +426,6 @@ def pick_hook_window(runs, bounds, lo=5.0, hi=10.0):
         return None
     return {"start": s, "end": e, "window": round(e - s, 2),
             "density": round(density, 3)}
-
-
-def apply_hook_window(scenes, window):
-    """Dua cua so hook [start, end] len DAU danh sach scene.
-
-    Scene chu (chua cua so) bi cat lam hai: phan truoc va phan sau cua so van
-    giu dung vi tri cu; chen cua so len dau. Khong sua bat ky scene nao khac,
-    khong lam doi tong thoi luong, khong lap lai noi dung (cua so chi xuat
-    hien mot lan). Tra (scenes_moi, moved): `moved=False` khi cua so da nam o
-    dau roi (khong co gi thay doi) hoac cua so khong hop le.
-    """
-    if not scenes or not window:
-        return scenes, False
-    try:
-        w0, w1 = float(window["start"]), float(window["end"])
-    except (KeyError, TypeError, ValueError):
-        return scenes, False
-    if w1 - w0 < 1.0:
-        return scenes, False
-    first = scenes[0]
-    try:
-        if abs(float(first.get("in") or 0) - w0) <= 0.5:
-            return scenes, False      # cua so da mo dau — giu nguyen
-    except (TypeError, ValueError):
-        pass
-    hook, rest = None, []
-    for s in scenes:
-        try:
-            a = float(s.get("in") or 0)
-            d = float(s.get("dur") or 0)
-        except (TypeError, ValueError):
-            rest.append(s)
-            continue
-        b = a + d
-        if not (a < w1 and w0 < b):   # scene khong chua cua so
-            rest.append(s)
-            continue
-        motion = s.get("motion") or "still"
-        pre = dict(s, dur=round(max(0.0, w0 - a), 3))
-        mid = dict(s)
-        mid["in"] = round(max(a, w0), 3)
-        mid["dur"] = round(min(b, w1) - max(a, w0), 3)
-        post = dict(s)
-        post["in"] = round(min(b, w1), 3)
-        post["dur"] = round(max(0.0, b - w1), 3)
-        if hook is None and mid["dur"] >= 1.0:
-            mid["motion"] = motion
-            hook = mid
-        if pre["dur"] >= 0.5:
-            rest.append(pre)
-        if post["dur"] >= 0.5:
-            rest.append(post)
-    if not hook:
-        return scenes, False
-    return [hook] + rest, True
 
 
 def extract_runs(video, runs, dest):
@@ -480,11 +508,24 @@ def analyze(video, out_dir, on_log=None):
     if repeat_runs:
         say(f"  doan goc trung khop: {repeat_runs}")
 
-    family_runs = [(bounds[i][0], bounds[i][1]) for i in fam["segments"]]
+    # Cum chinh + cac goc may khac cua CUNG ban ghi (xem merge_side_families).
+    # Ban cu chi giu cum dai nhat, nen mot ban ghi hai goc may bi vut mat mot
+    # nua footage — dung cai nguoi dung thay la "loc footage con so sai".
+    seg_keep = merge_side_families(families, bounds, fam)
+    if len(seg_keep) > len(fam["segments"]):
+        say(f"  gom them {len(seg_keep) - len(fam['segments'])} doan goc may "
+            f"khac cua cung ban ghi")
+    family_runs = [(bounds[i][0], bounds[i][1]) for i in seg_keep]
     # `hook` la ket luan cua detector. Ban cu chi cat khi co `repeat_runs`,
     # nen overlay doi thu van lot vao timeline neu chi khop frame roi rac.
     # Luon tru khoang hook, nhung giu phan sach cua run neu bi cat ngang.
     runs = remove_hook_from_runs(family_runs, hook)
+    # Noi lai cac doan sat nhau va bo manh vun: do canh cat chay o nguong
+    # thap nen mot canh lien tuc hay bi bam thanh nhieu doan 0,4s.
+    before = len(runs)
+    runs = tidy_runs(runs)
+    if len(runs) != before:
+        say(f"  don run: {before} -> {len(runs)} doan (noi sat nhau, bo vun)")
 
     src, src_total = None, 0.0
     if runs:

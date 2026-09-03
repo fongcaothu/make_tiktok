@@ -20,7 +20,7 @@ trò của code. Đọc mục nào thì mở file đó, đừng nạp cả bộ.
 | `files/web/` | **Frontend + server web** — `webui.py`, `static/app.js`, `static/app.css` | có, đây là nơi làm UI |
 | `files/engine/` | **Engine render — CỐ ĐỊNH** — `make_tiktok.py` và các bộ vẽ | rất hạn chế, xem cảnh báo dưới |
 | `files/ingest/` | **Đọc nguồn ngoài** — bài báo, Facebook, hiểu video | có |
-| `files/automation/` | **Skill / tự động hoá** — Telegram, tìm source, planner, publisher | có, đây là chỗ mở rộng |
+| `files/automation/` | **Skill / tự động hoá** — tìm source, planner, publisher | có, đây là chỗ mở rộng |
 
 ```
 files/
@@ -28,9 +28,9 @@ files/
   engine/      make_tiktok.py · tpl_render.py · text_render.py · make_bg.py
                remotion_bridge.py · vieneu_tts.py · cutout.swift · fx/
   ingest/      article.py · facebook_import.py · video_understand.py · media_match.py
-  automation/  telegram_bot.py · telegram_worker.py · source_finder.py
-               source_find_worker.py · visual_planner.py · tiktok_publisher.py
-               capcut_export.py · logo_check.py · logo_ocr.swift
+  automation/  source_finder.py · source_find_worker.py · scene_sourcer.py
+               visual_planner.py · tiktok_publisher.py · capcut_export.py
+               logo_check.py · logo_ocr.swift
   deploy/      plist mẫu của LaunchAgent
   tests/       toàn bộ test — chạy bằng `python3 <file>`, không cần mạng
 bin/           make-tiktok-api — cầu nối CLI cho Hermes
@@ -61,7 +61,7 @@ lại — đọc `docs/engine/pitfalls.md` **trước** khi sửa bất cứ dò
 | `docs/webui/preview-mobile.md` | khung xem thử, phóng to, bản điện thoại | sửa preview hoặc mobile |
 | `docs/webui/overlays.md` | hook, nguồn, b-roll, thẻ chữ, preset | sửa lớp phủ |
 | `docs/webui/remotion-transitions.md` | layer Remotion, thư viện chuyển cảnh | sửa hai layer đó |
-| `docs/automation/pipeline.md` | pipeline tự động dựng timeline theo lời đọc | sửa chế độ tự động |
+| `docs/automation/pipeline.md` | pipeline dựng timeline theo lời đọc — **một bản cho cả ba đường**: bàn dựng, tự động, Telegram | sửa chế độ tự động hoặc Telegram |
 | `docs/automation/ingest-article.md` | parser bài báo | sửa `ingest/article.py` |
 | `docs/automation/ingest-facebook.md` | bậc thang hiểu bài Facebook | sửa `ingest/facebook_import.py` |
 | `docs/automation/sources-editing.md` | tìm source, gợi ý biên tập, nhạc nền | sửa bộ tìm ảnh |
@@ -132,3 +132,9 @@ Chi tiết và số đo nằm trong `docs/`, nhưng bốn điều này đúng �
 4. **Thiếu source thì đánh dấu ô đỏ (`need: true`), không xoá timeline.** Đã có
    một lần `PLAN = []` rồi `throw` — kết quả là mất sạch bố cục theo lời đọc chứ
    không phải "để trống như dự định".
+
+   *(từ 2026-09-03)* Bước **lấp** ô đỏ bằng ảnh sẵn có (`automation_fill_scenes()`)
+   giờ chạy trên **cả** bàn dựng lẫn chế độ tự động — nhưng nó nằm **sau** bộ
+   ghép, không thay nó: bộ ghép vẫn phải đánh dấu ô đỏ, và số ô được lấp tạm
+   phải báo ra (`filled`), không được lấp im lặng. Xem
+   `docs/automation/pipeline.md`.

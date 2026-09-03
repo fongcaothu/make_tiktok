@@ -793,3 +793,86 @@ vào cuối** timeline, không nạp lại cả folder — nạp lại là mất
 layer kia. Hàm này dùng chung với đường "thêm file có sẵn".
 
 ---
+
+---
+
+## Thiếu source thì tìm theo TỪNG CẢNH, không theo số lượng
+
+*(thêm 2026-09-03 — `files/automation/scene_sourcer.py` + `scene_sources()`
+trong `webui.py`; chạy ở bước 4 của `build_article_timeline()`, dùng chung cho
+cả chế độ tự động lẫn nút Lấy bài — xem [`pipeline.md`](pipeline.md))*
+
+Vòng tìm source cũ (`expandWebArticleSources()` ở web, `automation_expand_sources()`
+ở bridge) chạy theo **số lượng**: cắt lời đọc thành từng câu, lấy 14 chữ đầu
+mỗi câu làm truy vấn, và **dừng khi đủ `target` tấm cho cả bài**. Ba chỗ hỏng
+do chính cách đó:
+
+| chỗ hỏng | vì sao |
+|---|---|
+| truy vấn không có danh từ hình ảnh | "Theo ghi nhận của phóng viên, đến chiều nay lực lượng…" là một câu văn, không phải một cảnh quay |
+| đủ số lượng nhưng vẫn còn ô đỏ | vòng lặp không biết **cảnh nào** đang thiếu, chỉ biết tổng số ảnh |
+| ảnh tải cho cảnh 7 rơi vào cảnh 3 | `scene_claim` chỉ được ghi làm chú thích, rồi bộ ghép khớp lại bằng từ trùng — mà ảnh báo gần như luôn không có `alt` |
+
+Giờ có **vòng thứ hai**, chạy **sau** khi đã chia cảnh và biết ô nào đỏ:
+
+```
+article-layout  →  ô đỏ  →  shot-list (AI)  →  tìm từng cảnh  →  ghim  →  layout lại
+```
+
+### Shot-list: một câu lời đọc → một cảnh quay
+
+`SS.plan_shots()` gọi **một lần** cho cả danh sách cảnh đỏ, qua đúng provider
+đã cấu hình cho nút AI viết lại (`_rewrite_call` → Hermes/OpenAI hoặc Gemini).
+Mỗi cảnh trả về:
+
+| khoá | là gì |
+|---|---|
+| `subject` | chủ thể phải thấy trong khung |
+| `query` / `query_en` | câu tìm ảnh, tối đa 12 từ, chỉ danh từ **nhìn thấy được** |
+| `must` | 1–3 từ bắt buộc có trong tiêu đề ảnh |
+| `forbid` | từ mà thấy là chắc chắn sai chủ đề |
+
+**Ba điều bắt buộc đúng ở đây:**
+
+1. **Không có AI thì vẫn phải chạy.** `fallback_shot()` rút từ khoá xác định
+   từ chính câu lời đọc: tên riêng trước, rồi số, rồi từ nội dung — **giữ thứ
+   tự trong câu** ("container lao xuống vực" là một cụm; đảo thứ tự là mất
+   nghĩa). Nhờ vậy test chạy offline và máy chưa cấu hình AI không tệ hơn cũ.
+
+2. **AI trả rác không được chặn pipeline.** `parse_shots()` bóc JSON ra khỏi
+   ```json…```, cảnh nào model bỏ sót thì lấy fallback, câu trả lời không parse
+   được thì **toàn bộ** rơi về fallback. Không có đường nào ném lỗi ra ngoài.
+
+3. **Hermes phải được nói rõ là cần JSON.** `_hermes_call()` vốn chốt prompt
+   bằng *"Chỉ trả về văn bản lời đọc cuối cùng"* — để nguyên dòng đó thì model
+   trả văn xuôi và có AI cũng như không. Đó là lý do có `HERMES_WANT`.
+
+### `must` / `forbid` là cổng lọc CỘNG THÊM
+
+`auto_sources(..., shot=…)` chạy `SS.accept()` trên `title + page` của mỗi kết
+quả, **sau** `_rel` chứ không thay nó — độ chính xác cũ không bị nới lỏng.
+`must` đòi ít nhất `min(2, len(must))` từ (tiêu đề ảnh báo rất ngắn, đòi đủ cả
+ba là loại sạch kết quả); `forbid` dính một từ là loại. `FORBID_ALWAYS` (hoạt
+hình, clipart, vector, logo, meme…) luôn được cộng vào.
+
+Đây là chỗ thay cho `media_topic_ok()` — hàm đó là một cái vá cứng đúng cho
+`"asean cup"` và không mở rộng được sang bài khác.
+
+### Ghim: `_src_pin.json`
+
+Tìm được ảnh cho một cảnh thì ghi ghim `{name, at, claim}`. `article_scene_layout()`
+đọc ghim **trước** khi chấm điểm: cảnh bắt đầu ở giây `at` (sai số `PIN_SNAP` =
+0,6s) lấy thẳng tấm đã ghim.
+
+- **Ghim theo GIÂY, không theo chỉ số cảnh.** Chỉ số đổi mỗi lần cắt lại
+  timeline, còn mốc thời gian thì bám theo chính lời đọc.
+- **Ghim chỉ ăn khi tấm đó chưa dùng lần nào** (`use == 0`) — ghim không bao
+  giờ được trở thành đường làm lặp ảnh.
+- **`exact_need=True`.** Mỗi cảnh gọi `auto_sources()` một lần và chỉ được lấy
+  **một** tấm; để nguyên công thức cũ thì cảnh đầu tiên tiêu hết hạn ngạch của
+  cả bài.
+
+### Không tìm được thì vẫn là ô đỏ
+
+Đúng luật 4 của `CLAUDE.md`. `scene_sources()` trả `missed`, log rõ từng cảnh
+hỏng và câu tìm đã dùng — không nhét bừa một tấm "gần đúng".
