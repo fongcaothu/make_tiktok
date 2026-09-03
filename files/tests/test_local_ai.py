@@ -57,6 +57,36 @@ class TestLocalAI(unittest.TestCase):
              patch.object(WEBUI, "_gemini_call", return_value=shorter):
             self.assertEqual(WEBUI.ai_rewrite(source), shorter)
 
+    def test_nhac_lai_so_da_co_nhieu_lan_khong_phai_bia(self):
+        """Bia so = so KHONG HE co trong goc, khong phai "dung nhieu lan hon".
+
+        Ban cu tru Counter nen so sanh SO LAN, va no da giet mot bai that:
+        bai kenh14 vu an Dong Nai co "2" dung mot lan ("mo cua tang 2"), ban
+        viet lai dung "2" ba lan ("2 nguoi con") — khong them du kien nao — va
+        bi tu choi voi "them so 2". Job hong, khong co video.
+        """
+        source = ("Nghi pham treo qua mai nha ben canh roi mo cua tang 2 de "
+                  "dot nhap vao ben trong ngoi nha dang khoa cua. Nan nhan gom "
+                  "mot phu nu va cac con nho dang ngu trong phong; ca gia dinh "
+                  "duoc dua di cap cuu ngay trong dem hom do.")
+        rewrite = ("Nghi pham mo cua tang 2 vao nha. Nguoi me cung 2 con tu "
+                   "vong, 2 con duoc cap cuu nhung khong qua khoi.")
+        with patch.object(WEBUI, "ai_status", return_value={"ready": True}), \
+             patch.object(WEBUI, "_gemini_call", return_value=rewrite):
+            out = WEBUI.ai_rewrite(source)
+        # Ham tu boc them dau [ ] khi model quen — so sanh phan chu, khong so
+        # sanh ca dau danh dau.
+        self.assertEqual(rewrite, WEBUI.split_marks(out)[0])
+
+    def test_van_chan_con_so_hoan_toan_moi(self):
+        """Cong loc chinh phai con nguyen: so khong co trong goc = bia."""
+        source = "Vu tai nan xay ra luc 14h30."
+        rewrite = "Vu tai nan luc 14h30 lam 7 nguoi bi thuong."
+        with patch.object(WEBUI, "ai_status", return_value={"ready": True}), \
+             patch.object(WEBUI, "_gemini_call", return_value=rewrite):
+            with self.assertRaisesRegex(RuntimeError, "them.*so"):
+                WEBUI.ai_rewrite(source)
+
     def test_chan_ban_dai_hon_ban_goc(self):
         source = "Mua lon gay ngap 30 cm."
         longer = "Mua lon gay ngap 30 cm va them rat nhieu noi dung khong co."

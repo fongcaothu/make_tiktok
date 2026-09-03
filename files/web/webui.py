@@ -37,7 +37,6 @@ import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections import Counter
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -3095,17 +3094,31 @@ def ai_rewrite(text, title="", site="", kind="script", max_chars=0):
             tp = .85 if attempt == 0 else .8
             guard = REWRITE_SYS + LOCAL_REWRITE_GUARD
             if attempt == 1 and last_err_local:
-                guard += "\n\nCANH BAO: Lan truoc ban da them so khong co trong goc va bi tu choi. Lan nay CHI dung cac so da liet ke, khong them bat ky so nao."
+                # Noi RO con so bi tu choi: "ban da them so" chung chung thi
+                # lan hai model doan mo va thuong lap lai dung loi cu.
+                guard += ("\n\nCANH BAO: Lan truoc ban bi tu choi vi "
+                          + last_err_local
+                          + " — con so do KHONG co trong bai goc. Lan nay CHI "
+                            "dung cac so da liet ke, khong them bat ky so nao.")
             out_local = _rewrite_call(guard, "\n".join(ctx), temp, tp)
             out_local = restore_attached_numbers(out_local, text)
-            source_numbers = Counter(NUMBER_TOKEN_RE.findall(text))
-            output_numbers = Counter(NUMBER_TOKEN_RE.findall(out_local))
-            diff = output_numbers - source_numbers
-            if diff:
-                last_err_local = f"them so {list(diff.elements())[:5]}"
+            # Bia so = dung mot con so KHONG HE co trong bai goc. Nhac lai mot
+            # con so da co nhieu lan hon ban goc thi KHONG phai bia.
+            #
+            # Ban cu tru Counter, tuc so sanh SO LAN. No da giet mot bai that:
+            # bai kenh14 vu an Dong Nai co "2" dung mot lan ("mo cua tang 2"),
+            # ban viet lai dung "2" ba lan ("2 nguoi con") — dung nguyen van
+            # con so cua bai, khong them mot du kien nao — va bi tu choi voi
+            # "them so 2". Tom tat lai mot su viec thi nhac lai con so la
+            # chuyen binh thuong; dem so lan la do sai thu.
+            source_numbers = set(NUMBER_TOKEN_RE.findall(text))
+            added = [x for x in dict.fromkeys(NUMBER_TOKEN_RE.findall(out_local))
+                     if x not in source_numbers]
+            if added:
+                last_err_local = "them so " + ", ".join(added[:5])
                 if attempt == 0:
                     continue
-                return None, f"them so {', '.join(diff)}"
+                return None, "them so " + ", ".join(added[:5])
             if any(x not in text for x in ATTACHED_NUMBER_RE.findall(out_local)):
                 last_err_local = "doi cach viet so"
                 if attempt == 0:
