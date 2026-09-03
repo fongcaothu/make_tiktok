@@ -57,6 +57,7 @@ import video_understand as VU                                 # noqa: E402
 import source_finder as SF                                    # noqa: E402
 import media_match as MM                                      # noqa: E402
 import scene_sourcer as SS                                    # noqa: E402
+import video_planner as VPL                                   # noqa: E402
 import visual_planner as VP                                    # noqa: E402
 import logo_check as LC                                       # noqa: E402
 import capcut_export as CAPCUT                                # noqa: E402
@@ -6647,7 +6648,17 @@ def layout_media(folder, rows=(), outputs=(), title=""):
         path = folder / row["name"]
         video = path.suffix.lower() in ENGINE.VID_EXT
         row["kind"] = "video" if video else "image"
-        row["dur"] = probe_duration(path) if video else 0
+        if video:
+            d = probe_duration(path)
+            # Probe hong thi `dur = 0` de moi cho tinh toan cu chay, NHUNG co
+            # `probe_failed` di kem de bo xep video biet day la "khong biet",
+            # khong phai "dai 0 giay" — hai thu do dan toi hai quyet dinh khac
+            # nhau, va truoc day chung bi tron lam mot.
+            row["dur"] = d if d is not None else 0
+            if d is None:
+                row["probe_failed"] = True
+        else:
+            row["dur"] = 0
         row["source_type"] = ("RELATED" if row["name"] in related
                               else row.get("source_type") or "DIRECT")
     # Khong dua hai ban crop/dich cua cung mot anh vao matcher. File goc van
@@ -6656,6 +6667,97 @@ def layout_media(folder, rows=(), outputs=(), title=""):
     unique, _, _ = unique_visual_paths([folder / x["name"] for x in media])
     names = {p.name for p in unique}
     return [x for x in media if x["name"] in names]
+
+
+def video_facts(folder, name):
+    """Ba su that ve mot video, do bang ffmpeg cuc bo (khong ra mang).
+
+    - `bounds`  : moc doi canh — de biet doan nao DONG (proxy cua "gay soc")
+                  va de khong cat giua mot cu quay
+    - `segments`: mo ta noi dung tung doan, do `media_segment_cache()` sinh ra
+                  bang vision. Day la thu duy nhat noi duoc video CHUP GI.
+    - `speech`  : co tieng noi khong — clip can NGHE thi phai dat sau loi doc
+    """
+    path = Path(folder) / name
+    out = {"bounds": None, "segments": None, "speech": False}
+    dur = probe_duration(path)
+    if not dur:
+        return out
+    try:
+        if dur <= SF.ANALYSIS_MAX_SEC:
+            out["bounds"] = [b for a, b in SF.scene_bounds(path, dur)]
+    except Exception:
+        pass
+    try:
+        cache = Path(folder) / "_media" / (VU.sha16(path) + ".json")
+        saved = json.loads(cache.read_text(encoding="utf-8"))
+        if saved.get("schema") == VU.MEDIA_SCHEMA:
+            out["segments"] = saved.get("segments") or None
+    except (OSError, ValueError, TypeError):
+        pass
+    work = None
+    try:
+        work = Path(tempfile.mkdtemp(prefix="vfact_"))
+        out["speech"] = bool(VU.has_speech(VU.extract_audio(path, work / "a.mp3")))
+    except Exception:
+        pass
+    finally:
+        if work:
+            shutil.rmtree(work, ignore_errors=True)
+    return out
+
+
+def video_blocks(folder, scenes, stat, media, voice_total, title, script, say):
+    """Buoc 7: video cua bai vao timeline theo vai tro A / B / C.
+
+    Tra `(scenes, voice_at, info)`. Hook nam TRUOC khoang voice, duoi nam SAU,
+    con vai tro B thay tai cho mot day canh — nen chi so `scene_claims` khong
+    lech, va `red_scene_claims()` / `automation_scene_fill()` khong phai sua
+    gi. Do la ly do buoc nay chay CUOI cung chu khong chen vao giua.
+    """
+    def tag_images(rows):
+        """Canh anh mang vai tro D. Sau buoc nay MOI canh deu co vai tro, va
+        `VPL.formula()` doc ca timeline thanh mot dong."""
+        for row in rows:
+            if isinstance(row, dict) and not row.get("role"):
+                row["role"] = VPL.ROLE_IMAGE
+        return rows
+
+    vids = [x for x in (media or [])
+            if isinstance(x, dict) and x.get("kind") == "video"]
+    if not vids:
+        scenes = tag_images(list(scenes))
+        say("cong thuc: " + VPL.formula(scenes))
+        return scenes, 0.0, {"formula": VPL.formula(scenes)}
+    facts = {}
+    for v in vids:
+        facts[v["name"]] = video_facts(folder, v["name"])
+    plan = VPL.plan_blocks(
+        vids, voice_total, scenes,
+        claims=(stat or {}).get("scene_claims"),
+        bounds_of=lambda n: facts.get(n, {}).get("bounds"),
+        segments_of=lambda n: facts.get(n, {}).get("segments"),
+        speech_of=lambda n: facts.get(n, {}).get("speech"),
+        terms=set(article_match_terms(" ".join([str(title or ""),
+                                                str(script or "")]))),
+        ai=shot_ai(), title=title, script=script, on_log=say)
+    rows = list(scenes)
+    # Vai tro B truoc: no dung CHI SO cua day canh trong khoang voice, nen
+    # phai ap khi hai dau chua bi them gi.
+    for i, block in plan["mid"]:
+        rows[i:i + len(block)] = block
+    rows = list(plan["hook"]) + rows + list(plan["tail"])
+    for u in plan["used"]:
+        say("video %s -> %s [%.1f-%.1fs]" % (u["name"], u["role"],
+                                             u["start"], u["end"]))
+    for s in plan["skipped"]:
+        say("video %s khong dung: %s" % (s["name"], s["reason"]))
+    rows = tag_images(rows)
+    form = VPL.formula(rows)
+    say("cong thuc: " + form)
+    return rows, plan["voice_at"], {"video_used": plan["used"],
+                                    "video_skipped": plan["skipped"],
+                                    "formula": form}
 
 
 def build_article_timeline(folder, plan, tl, texts=(), rows=(), outputs=(),
@@ -6669,6 +6771,7 @@ def build_article_timeline(folder, plan, tl, texts=(), rows=(), outputs=(),
         4. `automation_scene_fill()`      AI dat hang anh cho tung o do
         5. `automation_fill_scenes()`     lap not o do bang anh da co
         6. `automation_motions()`         dat chuyen dong
+        7. `video_blocks()`               video cua bai vao vai tro A / B / C
 
     Truoc day day la HAI ban: mot ban Python cho automation, mot ban JavaScript
     cho ban dung (`expandWebArticleSources` / `sceneSourceFill` / `artMotions`).
@@ -6713,8 +6816,13 @@ def build_article_timeline(folder, plan, tl, texts=(), rows=(), outputs=(),
         say(f"con {left} o do khong lap duoc — project chua render duoc")
     if motions:
         scenes = automation_motions(folder, scenes)
+    # Buoc 7: video cua bai. Chay SAU cung vi hook/duoi la canh them vao hai
+    # dau, va vai tro B thay tai cho — khong cai nao lam lech chi so canh ma
+    # cac buoc tren vua dung.
+    scenes, voice_at, vinfo = video_blocks(
+        folder, scenes, stat, media_now(), voice_total, title, script, say)
     return scenes, {**stat, "added": added, "reds": reds, "filled": filled,
-                    "need": left}
+                    "need": left, "voice_at": voice_at, **vinfo}
 
 
 def automation_fill_scenes(folder, scenes, vids=None):
@@ -7012,7 +7120,14 @@ def run_import_url_job(job_id, url, render=False):
         want = {"title": title, "caption": title,
                 "date": art.get("date") or "", "hook": title,
                 "nguon": art.get("site") or "", "script": script,
-                "marks": marks, "tts": True, "speed": 1.2}
+                "marks": marks, "tts": True, "speed": 1.2,
+                # Bat bo hieu NOI DUNG video (`media_segment_cache`): no mo ta
+                # tung doan bang vision va ghi vao `_media/<sha>.json`. Day la
+                # thu duy nhat noi duoc mot clip DANG CHO THAY GI, tuc thu duy
+                # nhat xep duoc no vao vai tro A/B/C bang noi dung thay vi bang
+                # suy doan ky thuat. Ton luot vision, va chi chay khi bai co
+                # video that (`videos` rong thi ham do tra 0 ngay).
+                "smart_match": True}
         run_article_job(job_id, folder, art.get("url") or url,
                         images, want, videos)
         if job.get("status") != "done":
@@ -7045,7 +7160,11 @@ def run_import_url_job(job_id, url, render=False):
         source = (art.get("site") or "").strip()
         if source:
             make_nguon(folder, source, "khongsocho")
-        voice = ([{"src": voice_out["name"], "at": 0, "in": 0,
+        # Hook (vai tro A) nam TRUOC loi doc va giu tieng that, nen voice phai
+        # doi no xong. Bo qua `voice_at` la voice de len hook — dung loi ma
+        # duong video doi thu da mac va da sua hom nay.
+        voice_at = float(_info.get("voice_at") or 0)
+        voice = ([{"src": voice_out["name"], "at": voice_at, "in": 0,
                    "dur": voice_total, "lane": 0}]
                  if voice_out else [])
         music = automation_music(folder, voice_total)
@@ -8892,9 +9011,17 @@ def scan_folder(folder):
 
 
 def probe_duration(path):
+    """Do dai file, hoac None khi khong doc duoc.
+
+    `None` KHONG duoc bien thanh 0 o cho goi: `dur = 0` nghia la "video nay
+    ngan hon moi canh" nen no bi loai im lang o khap noi. Goi ben phai phan
+    biet "khong biet do dai" voi "do dai bang 0" — xem `layout_media()` gan
+    them co `probe_failed`.
+    """
     try:
         return round(ENGINE.duration_of(Path(path)), 2)
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError,
+            subprocess.SubprocessError):
         return None
 
 

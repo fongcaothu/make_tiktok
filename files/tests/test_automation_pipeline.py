@@ -920,5 +920,85 @@ class ScriptLengthBudgetTest(unittest.TestCase):
                         "tran phai ngan hon ban 129 giay da do duoc")
 
 
+class VideoStepTest(unittest.TestCase):
+    """Buoc 7: video cua bai vao timeline, va cong thuc A/B/C/D doc duoc.
+
+    Truoc do video tai ve khong bao gio len hinh: bo ghep chon video cho mot o
+    DA CHOT do dai, ma do dai o do loi doc quyet dinh — GIF-mp4 2-3 giay khong
+    vua o nao, clip 45 giay thi thua vi video gan nhu khong co `alt`.
+    """
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp(prefix="vstep_", dir=ROOT))
+        webui.init_project(self.d)
+        for index, name in enumerate(("a.jpg", "b.jpg", "c.jpg")):
+            (self.d / name).write_bytes(b"x" * (index + 1))
+        (self.d / "clip.mp4").write_bytes(b"video")
+        self.scenes = [{"src": "a.jpg", "dur": 5.0, "in": 0.0} for _ in range(6)]
+        self.stat = {"scene_claims": [{"voice": "cau %d" % i} for i in range(6)]}
+        self.media = [{"name": "a.jpg", "kind": "image", "dur": 0},
+                      {"name": "clip.mp4", "kind": "video", "dur": 30.0}]
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def run_step(self, ai_reply, **facts):
+        base = {"bounds": None, "segments": None, "speech": False}
+        base.update(facts)
+        with (mock.patch.object(webui, "video_facts", return_value=base),
+              mock.patch.object(webui, "shot_ai",
+                                return_value=(lambda s, u: ai_reply) if ai_reply
+                                else None)):
+            return webui.video_blocks(self.d, list(self.scenes), self.stat,
+                                      self.media, 40.0, "Tieu de", "Loi doc",
+                                      lambda *_: None)
+
+    def test_hook_dat_truoc_va_voice_lui_lai(self):
+        rows, voice_at, info = self.run_step(
+            '[{"name":"clip.mp4","role":"A","start":2,"end":10}]')
+        self.assertEqual(8.0, voice_at)
+        self.assertEqual("clip.mp4", rows[0]["src"])
+        self.assertEqual(0.0, rows[0]["nat_db"])
+        self.assertEqual("A", rows[0]["role"])
+
+    def test_duoi_dat_sau_va_giu_tieng(self):
+        rows, voice_at, info = self.run_step(
+            '[{"name":"clip.mp4","role":"C","start":0,"end":25}]')
+        self.assertEqual(0.0, voice_at)
+        self.assertEqual("clip.mp4", rows[-1]["src"])
+        self.assertEqual(0.0, rows[-1]["nat_db"])
+
+    def test_tai_lieu_giua_bai_tat_tieng_va_khong_lech_so_canh(self):
+        rows, _, info = self.run_step('[{"name":"clip.mp4","role":"B"}]')
+        self.assertEqual(len(self.scenes), len(rows))
+        muted = [r for r in rows if r.get("nat_db") == -60.0]
+        self.assertTrue(muted)
+        self.assertTrue(all(r["src"] == "clip.mp4" for r in muted))
+
+    def test_cong_thuc_co_du_bon_vai_tro(self):
+        rows, _, info = self.run_step(
+            '[{"name":"clip.mp4","role":"A","start":0,"end":8}]')
+        self.assertIn("formula", info)
+        self.assertTrue(info["formula"].startswith("A D"), info["formula"])
+        self.assertEqual(len(rows), len(info["formula"].split()))
+
+    def test_khong_video_thi_toan_D_va_khong_lui_voice(self):
+        self.media = [x for x in self.media if x["kind"] == "image"]
+        rows, voice_at, info = self.run_step(None)
+        self.assertEqual(0.0, voice_at)
+        self.assertEqual({"D"}, set(info["formula"].split()))
+
+    def test_khong_canh_nao_doi_nhieu_hon_vat_lieu(self):
+        """Bat bien chong `-stream_loop`: video khong bao gio bi keo qua file."""
+        for reply in ('[{"name":"clip.mp4","role":"A","start":25,"end":40}]',
+                      '[{"name":"clip.mp4","role":"C","start":20,"end":90}]',
+                      '[{"name":"clip.mp4","role":"B"}]'):
+            rows, _, _ = self.run_step(reply)
+            for row in rows:
+                if row.get("src") == "clip.mp4":
+                    self.assertLessEqual(row["in"] + row["dur"], 30.0 + 0.05,
+                                         reply)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -41,7 +41,7 @@ class RoleLayoutTest(unittest.TestCase):
         # da bi bo — dung them file nao o day cho Telegram nua.
         "automation": {"source_finder.py", "source_find_worker.py",
                        "visual_planner.py", "tiktok_publisher.py",
-                       "scene_sourcer.py",
+                       "scene_sourcer.py", "video_planner.py",
                        "capcut_export.py", "logo_check.py"},
     }
 

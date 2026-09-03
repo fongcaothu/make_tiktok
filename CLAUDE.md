@@ -29,8 +29,8 @@ files/
                remotion_bridge.py · vieneu_tts.py · cutout.swift · fx/
   ingest/      article.py · facebook_import.py · video_understand.py · media_match.py
   automation/  source_finder.py · source_find_worker.py · scene_sourcer.py
-               visual_planner.py · tiktok_publisher.py · capcut_export.py
-               logo_check.py · logo_ocr.swift
+               video_planner.py · visual_planner.py · tiktok_publisher.py
+               capcut_export.py · logo_check.py · logo_ocr.swift
   deploy/      plist mẫu của LaunchAgent
   tests/       toàn bộ test — chạy bằng `python3 <file>`, không cần mạng
 bin/           make-tiktok-api — cầu nối CLI cho Hermes

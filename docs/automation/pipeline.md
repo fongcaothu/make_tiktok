@@ -161,6 +161,10 @@ toàn khác là thứ không ai đặt. Ô nào không file nào vừa (chỉ c�
 cảnh) thì thành **ô đỏ** chứ không nhét bừa: `dur` vượt độ dài file làm engine
 `-stream_loop`.
 
+*(từ 2026-09-03)* Video **không còn đi qua cửa này nữa**. Nó có cửa riêng ở
+bước 7 (`video_blocks()`), nơi timeline nhường chỗ cho video chứ không bắt
+video vừa một ô đã chốt độ dài — xem mục "Video của bài vào timeline" bên dưới.
+
 #### Ảnh vừa dùng bị LOẠI HẲN chừng nào còn lựa chọn khác
 
 Cùng hàm đó, chỗ gán media. Bản cũ chỉ trừ **0,7 điểm** cho tấm vừa dùng ở cảnh
@@ -787,3 +791,80 @@ thẻ project ngoài Home và mốc tooltip trong bàn dựng.
 đăng TikTok gửi từ Telegram, mà Hermes theo luật mới không đăng bài. Cơ chế
 `command_token` bên `tiktok_publisher.py` giữ nguyên, chỉ mất đường gọi từ
 Telegram.
+
+---
+
+## Video của bài vào timeline — bốn vai trò A / B / C / D
+
+*(thêm 2026-09-03 — `files/automation/video_planner.py`, `video_blocks()` +
+`video_facts()` trong `webui.py`)*
+
+Bài báo có video thì video được tải về, nằm trong kho Source, và **không bao
+giờ lên hình**. Khảo sát tìm ra **12 chỗ** loại video; ba chỗ quyết định:
+
+| chỗ | điều kiện |
+|---|---|
+| `article_scene_layout` | `m["dur"] >= c["dur"] - 0.05` — cảnh cắt theo câu lời đọc dài 3,4–6,5s, GIF-mp4 2-3s **không bao giờ** vừa |
+| `automation_fill_scenes` | **mọi** file `VID_EXT` bị trừ khỏi pool lấp ô đỏ |
+| `layout_media` + `probe_duration` | vân tay so **frame đầu** video với ảnh (poster bài báo thường trùng), và mọi lỗi ffprobe biến `dur` thành `0` — cả hai đều loại **im lặng** |
+
+Gốc rễ: đường cũ **chọn video cho một ô đã chốt độ dài**, mà độ dài ô do lời
+đọc quyết định. Bước 7 lật ngược: **phân tích video trước, gán vai trò, rồi
+timeline nhường chỗ.**
+
+### Bốn vai trò
+
+| | là gì | ở đâu | tiếng |
+|---|---|---|---|
+| **A** | cảnh gây sốc, giữ chân người xem | **trước** lời đọc | **thật** — voice đợi hết A mới đọc |
+| **B** | tư liệu minh hoạ, bám sát điều lời đọc đang kể | **trong** lúc đọc | **tắt hẳn** (−60 dB) |
+| **C** | tư liệu cần **cả xem lẫn nghe** (lời khai, phỏng vấn) | **sau** khi đọc xong | **thật** |
+| **D** | ảnh | phần còn lại | — |
+
+Mỗi cảnh mang khoá `role`, nên cả clip đọc được thành **một công thức**, và
+`build_article_timeline()` in nó ra log:
+
+```
+cong thuc: A D D B B D D C
+```
+
+### Ai quyết định vai trò
+
+**Bộ hiểu nội dung nói trước.** `media_segment_cache()` mô tả từng đoạn video
+bằng vision (ghi `_media/<sha>.json`); `video_planner.analyze_roles()` đưa mô
+tả đó + tiêu đề + lời đọc cho AI và nhận về vai trò kèm đoạn nên lấy. Đường tự
+động giờ bật `want["smart_match"] = True` để cache này thật sự được dựng — nếu
+không thì không gì nói được một clip **đang cho thấy cái gì**.
+
+**Suy đoán kỹ thuật là đường lui**, khi không có AI hoặc AI lỗi:
+
+- **A** ← mật độ cắt cảnh cao nhất (`action()`) — đoạn bị cắt dày là đoạn động.
+  Nói thẳng: đây **không** đo được "sốc", chỉ đo được "động".
+- **C** ← clip **có tiếng nói** (`VU.has_speech`, ffmpeg cục bộ) — thứ cần nghe
+  thì phải được nghe, mà trong lúc voice đọc thì không thể.
+- **B** ← còn lại, đặt vào **dãy cảnh mà lời đọc đang nói đúng thứ nó cho
+  thấy** (`claim_hits()` cộng điểm theo **từng cảnh**, không gộp tập hợp —
+  gộp thì hai chỗ bằng điểm nhau và chỗ đặt rơi về dãy đầu tiên vừa).
+
+### Bốn chỗ phải để ý
+
+- **Bước 7 chạy CUỐI CÙNG.** A/C là cảnh thêm vào hai đầu, B **thay tại chỗ**
+  1-1 — không cái nào làm lệch chỉ số cảnh, nên `scene_claims`,
+  `red_scene_claims()` và `automation_scene_fill()` không phải sửa một dòng.
+  Chẻ cảnh giữa chừng thì hậu quả im lặng nhất là ghim ảnh vào sai cảnh.
+- **Voice phải lùi lại `at = voice_at`.** Bỏ qua nó là voice đè lên hook —
+  đúng lỗi đường video đối thủ đã mắc và đã sửa cùng ngày.
+- **`"bo"` không được đọc thành `"B"`.** `"bo".upper()[:1] == "B"`: một clip
+  quảng cáo bị AI loại từng được đặt vào giữa bài làm tư liệu. Vai trò so
+  **nguyên chữ**, không cắt ký tự đầu.
+- **`HOOK_MIN` 3s / `TAIL_MIN` 4s.** Còn ít hơn thế thì thôi: một hook 2 giây
+  là một cái chớp mà vẫn ăn mất 2 giây đầu của người xem.
+
+### Bất biến
+
+`in + dur ≤ độ dài file` cho **mọi** cảnh video — vượt là engine `-stream_loop`
+và video nhảy về đầu giữa chừng (`seek_in()`). Một helper kiểm điều này chạy
+trong **mọi** bài kiểm của `test_video_planner.py` và `VideoStepTest`.
+
+Video bị loại **luôn kèm lý do** trong `stat["video_skipped"]` và trong log —
+"video không vào timeline" phải là một dòng log, không phải một bí ẩn.
