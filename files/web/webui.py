@@ -2812,6 +2812,19 @@ Chỉ trả về đúng dòng tiêu đề. Không giải thích, không đánh s
 # Tren nguong nay thi bat model tom con ~50%. ~1600 ky tu tieng Viet doc het
 # khoang 2 phut — da dai hon khung 60-90s ma prompt nham toi.
 REWRITE_LONG = 1600
+# Ngan sach do dai cho duong TU DONG (Telegram / cong tac "Tu dong tao video").
+#
+# `ai_rewrite()` von chi dat muc tieu theo TI LE bai goc (80%, hoac 50% khi bai
+# dai), khong co tran tuyet doi. Tren ban dung thi khong sao — nguoi dung nhin
+# thay chu va tu cat. Nhung duong tu dong thi ban viet lai di thang vao TTS roi
+# ra video: mot bai autopro 5.000 ky tu ra loi doc 2.517 ky tu, doc het 129
+# giay, trong khi cac clip da giao truoc do dai trung binh 68 giay.
+#
+# 19,5 ky tu/giay la do that tren VieNeu Nam Thanh speed 1.2 (2.517 ky tu /
+# 129,2 giay). Doi so giay o day thi ca hai lan tinh deu doi theo.
+AUTO_VOICE_SECONDS = 75          # do dai loi doc mong muon cho video tu dong
+VOICE_CHARS_PER_SEC = 19.5       # do tren VieNeu Nam Thanh @1.2
+AUTO_SCRIPT_MAX = int(AUTO_VOICE_SECONDS * VOICE_CHARS_PER_SEC)
 
 
 def find_api_key(explicit):
@@ -2995,8 +3008,13 @@ def _rewrite_call(sys_prompt, user_msg, temperature=.35, top_p=.85,
     return _gemini_call(sys_prompt, user_msg, temperature, top_p)
 
 
-def ai_rewrite(text, title="", site="", kind="script"):
-    """Viet bang Gemini. `kind='hook'` = tieu de, khong phai loi doc."""
+def ai_rewrite(text, title="", site="", kind="script", max_chars=0):
+    """Viet lai loi doc. `kind='hook'` = tieu de, khong phai loi doc.
+
+    `max_chars` la TRAN TUYET DOI, dung cho duong tu dong: muc tieu theo ti le
+    bai goc mot minh khong chan duoc video dai gap doi binh thuong khi bai goc
+    dai. 0 = khong chan (duong ban dung, nguoi dung tu cat).
+    """
     status = ai_status()
     if not status["ready"]:
         raise RuntimeError(status["why"])
@@ -3043,15 +3061,23 @@ def ai_rewrite(text, title="", site="", kind="script"):
         ctx.append(f"Bai nay QUA DAI: hay tom tat con khoang {target} ky tu.")
     else:
         target = max(80, int(n * .8))
+    if max_chars and target > max_chars:
+        # Bai dai bao nhieu thi loi doc van phai vua mot video tin: nguoi xem
+        # bo di truoc khi nghe het, va do la ly do co tran nay.
+        target = max(80, int(max_chars))
+        ctx.append(f"Video chi dai khoang {AUTO_VOICE_SECONDS} giay, nen loi doc "
+                   f"KHONG duoc vuot qua {target} ky tu du bai goc dai hon nhieu. "
+                   "Chon nhung y quan trong nhat, bo phan phu.")
         ctx.append(f"Hay viet gon trong khoang {target} ky tu; tuyet doi khong "
                    f"vuot qua {n} ky tu cua ban goc.")
     ctx.append("Noi dung goc:\n\n" + text)
     # Dat lai chot SAU bai goc de prompt dai van giu duoc cac rang buoc gan nhat.
     # cuoi; neu noi dung goc la dong cuoi no hay bat chuoc van phong va quen ca
     # gioi han ky tu lan ngoac danh dau da neu o system prompt.
+    ceiling = min(n, int(max_chars)) if max_chars else n
     ctx.append(
         "\nCHOT DAU RA BAT BUOC:\n"
-        f"- Viet mot ban MOI dai khoang {target} ky tu va KHONG QUA {n} ky tu.\n"
+        f"- Viet mot ban MOI dai khoang {target} ky tu va KHONG QUA {ceiling} ky tu.\n"
         "- Doi cau truc va loi dien dat; khong chep lai lan luot tung cau nguon.\n"
         "- Chi giu cac y quan trong, khong them bat ky du kien nao.\n"
         "- Cau dau khong co ngoac. Tu cau sau, bat buoc boc 2-3 cum quan trong "
@@ -6384,7 +6410,10 @@ def automation_rewrite(kind, text, a, b):
     `new_project()`: luc do chua co gi tren dia de mat.
     """
     try:
-        out = (ai_rewrite(text, a, b, kind) or "").strip()
+        # Chi loi doc moi bi chan do dai; tieu de von da ngan.
+        out = (ai_rewrite(text, a, b, kind,
+                          max_chars=AUTO_SCRIPT_MAX if kind == "script" else 0)
+               or "").strip()
     except Exception as exc:
         raise RuntimeError(f"AI viet lai {kind} that bai: {exc}") from None
     if not out:

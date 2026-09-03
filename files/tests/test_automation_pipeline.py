@@ -864,5 +864,61 @@ class PendingCardTest(unittest.TestCase):
         self.assertIn('homeitem[data-job]', app_js)
 
 
+class ScriptLengthBudgetTest(unittest.TestCase):
+    """Duong tu dong phai co TRAN do dai loi doc, khong chi ti le bai goc.
+
+    `ai_rewrite()` dat muc tieu 80% bai goc (50% khi bai dai) va khong co tran
+    tuyet doi. Tren ban dung thi khong sao — nguoi dung nhin thay chu va tu
+    cat. Duong tu dong thi ban viet lai di thang vao TTS: mot bai 5.000 ky tu
+    ra loi doc 2.517 ky tu, doc 129 giay, gap doi cac clip da giao truoc do
+    (trung binh 68 giay).
+    """
+
+    def prompt_for(self, text, max_chars=0):
+        seen = {}
+
+        def fake_call(sys_prompt, user_msg, *a, **k):
+            seen["msg"] = user_msg
+            return "Ban viet lai ngan."
+
+        with (mock.patch.object(webui, "_rewrite_call", fake_call),
+              mock.patch.object(webui, "ai_status", return_value={"ready": True})):
+            webui.ai_rewrite(text, "Tieu de", "Bao", "script", max_chars=max_chars)
+        return seen["msg"]
+
+    def test_budget_caps_the_target_on_a_long_article(self):
+        msg = self.prompt_for("Cau van day du. " * 400, max_chars=1462)
+        self.assertIn("KHONG QUA 1462 ky tu", msg)
+        self.assertIn("khoang 1462 ky tu", msg)
+
+    def test_short_article_is_not_padded_up_to_the_budget(self):
+        """Tran la tran, khong phai muc tieu: bai ngan van ra ban ngan."""
+        short = "Mot cau ngan. " * 10          # ~140 ky tu
+        msg = self.prompt_for(short, max_chars=1462)
+        self.assertNotIn("khoang 1462 ky tu", msg)
+
+    def test_deck_path_has_no_ceiling(self):
+        msg = self.prompt_for("Cau van day du. " * 400)
+        self.assertNotIn("KHONG QUA 1462", msg)
+
+    def test_automation_passes_the_budget_for_the_script_only(self):
+        calls = []
+
+        def fake_rewrite(text, a, b, kind, max_chars=0):
+            calls.append((kind, max_chars))
+            return "x"
+
+        with mock.patch.object(webui, "ai_rewrite", fake_rewrite):
+            webui.automation_rewrite("script", "than bai", "t", "s")
+            webui.automation_rewrite("hook", "tieu de", "t", "s")
+        self.assertEqual([("script", webui.AUTO_SCRIPT_MAX), ("hook", 0)], calls)
+
+    def test_budget_matches_the_declared_seconds(self):
+        self.assertEqual(webui.AUTO_SCRIPT_MAX,
+                         int(webui.AUTO_VOICE_SECONDS * webui.VOICE_CHARS_PER_SEC))
+        self.assertLess(webui.AUTO_SCRIPT_MAX, 2517,
+                        "tran phai ngan hon ban 129 giay da do duoc")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
