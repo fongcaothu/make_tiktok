@@ -41,6 +41,21 @@ xuất và đợi người dùng gõ “duyệt”. Người dùng bỏ hẳn c�
 bot cùng long-poll một token thì Telegram trả 409 cho bên đến sau, và đó là
 đúng thứ đã làm bot cũ chết âm thầm.
 
+**Skill của Hermes nằm TRONG repository** *(chuyển 2026-09-03)*:
+`.agents/skills/tu-dong-tao-video-tin/`. Trước đó nó sống ở
+`~/.hermes/skills/make-tiktok-news-supervisor/` — ngoài git, không ai review,
+và Hermes đã sửa nó 4 lần. Bản đó đã xoá. Nối lại trên một máy mới:
+
+```bash
+hermes skills trust /Users/m/Desktop/automakevideo
+ln -s /Users/m/Desktop/automakevideo/.agents/skills/tu-dong-tao-video-tin \
+      ~/.hermes/skills/tu-dong-tao-video-tin
+```
+
+`trust` cho skill chạy khi phiên mở trong repo; symlink cho nó chạy ở **mọi**
+phiên, kể cả Telegram. Sửa skill = sửa file trong repo, qua một phiên làm việc
+code — Hermes bị cấm tự sửa.
+
 Hermes telebot chỉ có đúng ba việc, ngoài ra không được đụng vào gì khác:
 
 1. Nhận link (báo / Facebook / video đối thủ) rồi chạy pipeline **Tự động tạo

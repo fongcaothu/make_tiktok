@@ -72,6 +72,10 @@ lại — đọc `docs/engine/pitfalls.md` **trước** khi sửa bất cứ dò
 `.agents/` cho Hermes. Chúng đã từng trôi khỏi nhau (cùng tên file, nội dung
 khác) — sửa một bên thì đối chiếu bên kia.
 
+*(2026-09-03)* `.agents/skills/tu-dong-tao-video-tin/` là skill **duy nhất** của
+Hermes telebot, và nó nằm trong repo chứ không ở `~/.hermes/skills/` nữa — xem
+`AGENTS.md` mục 2.0 để biết cách nối (`hermes skills trust` + symlink).
+
 *(2026-09-03)* `.agents/skills/tiktok-news-video/` đã bỏ, kèm bản `check_video.py`
 của nó. Hermes giờ chỉ làm ba việc — nhận link, gọi pipeline, gửi video — và bị
 cấm sửa code lẫn chạy QA (`AGENTS.md` mục 1 và 2.0), nên một skill hướng dẫn
