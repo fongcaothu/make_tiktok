@@ -4457,7 +4457,15 @@ def run_competitor_timeline_job(job_id, url, folder, made):
     lock_stop = threading.Event()
 
     def lock_beat(stage=None, area=None, progress=None):
-        """Cap nhat stage/area/progress cua lease + gia han heartbeat."""
+        """Cap nhat stage/area/progress cua lease + gia han heartbeat.
+
+        Ghi ca vao `job` de `/api/job` noi duoc job dang o buoc nao: ban dung
+        can no de biet layer nao dang chay, khong the doan bang `media_done`.
+        """
+        if stage is not None:
+            job["stage"] = stage
+        if area is not None:
+            job["area"] = area
         if not lock_token:
             return
         try:
@@ -10227,6 +10235,13 @@ class Handler(BaseHTTPRequestHandler):
                         # Job Nhap bai: phan media da xong chua. Client vao ban
                         # dung ngay tai moc nay, khong doi giong doc.
                         "media_done": bool(job.get("media_done")),
+                        # Buoc hien tai. `media_done` chi noi duoc "da tai xong
+                        # media", va no bat len roi khong bao gio tat — client
+                        # lay mot minh no de doan job dang lam gi thi tu buoc
+                        # doc giong tro di doan gi cung sai (layer Voice hien
+                        # "dang tao giong doc" ca luc dang render).
+                        "stage": job.get("stage") or "",
+                        "area": job.get("area") or "",
                         "folder": (job.get("folders") or [None])[0],
                         # Che do "Tu dong tao video": duong dan MP4 da render
                         # xong, de trang web mo thang ma khong phai quet folder.
@@ -10254,6 +10269,11 @@ class Handler(BaseHTTPRequestHandler):
                                 "id": jid, "status": job["status"],
                                 "progress": job["progress"],
                                 "media_done": bool(job.get("media_done")),
+                                # Cung ly do voi /api/job: noi lai mot job dang
+                                # chay ma chi biet `media_done` thi lan ve dau
+                                # tien da noi sai buoc.
+                                "stage": job.get("stage") or "",
+                                "area": job.get("area") or "",
                                 "kind": job.get("kind", "render")})
                 return self.send_json({"id": None})
             if u.path == "/api/automation-jobs":

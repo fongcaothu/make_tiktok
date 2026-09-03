@@ -783,5 +783,42 @@ class AutomationLeaseTest(unittest.TestCase):
         self.assertFalse(webui.automation_lock_public(self.d)["locked"])
 
 
+class JobStepReportTest(unittest.TestCase):
+    """Job phai noi ra BUOC cua no, va client phai nghe theo buoc do.
+
+    `media_done` chi co nghia "da tai xong media" va no bat len roi khong bao
+    gio tat. Client lay mot minh no de doan job dang lam gi thi tu luc doc
+    giong xong tro di doan gi cung sai: mo timeline cua mot job tu dong luc no
+    dang RENDER van thay layer Voice chay "Đang tạo giọng đọc… 94%".
+    """
+
+    def test_job_api_reports_stage_and_area(self):
+        src = (ROOT / "files" / "web" / "webui.py").read_text("utf-8")
+        head = src[src.index('if u.path == "/api/job":'):]
+        block = head[:head.index('if u.path == "/api/jobs"')]
+        self.assertIn('"stage": job.get("stage")', block)
+        self.assertIn('"area": job.get("area")', block)
+
+    def test_reattach_api_reports_stage_and_area(self):
+        src = (ROOT / "files" / "web" / "webui.py").read_text("utf-8")
+        head = src[src.index('if u.path == "/api/jobs":'):]
+        block = head[:head.index('if u.path == "/api/automation-jobs"')]
+        self.assertIn('"stage": job.get("stage")', block)
+        self.assertIn('"area": job.get("area")', block)
+
+    def test_client_uses_area_not_media_done(self):
+        app_js = (ROOT / "files" / "web" / "static" / "app.js").read_text("utf-8")
+        self.assertIn("j.area ? j.area === 'voice' : j.media_done", app_js)
+        self.assertIn("j.stage ? j.stage", app_js)
+
+    def test_competitor_job_records_its_step_on_the_job(self):
+        """Job doi thu cung phai ghi buoc vao job, khong chi vao lease."""
+        src = (ROOT / "files" / "web" / "webui.py").read_text("utf-8")
+        head = src[src.index("def run_competitor_timeline_job"):]
+        block = head[:head.index("FB_CACHE_KEEP")]
+        self.assertIn('job["stage"] = stage', block)
+        self.assertIn('job["area"] = area', block)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

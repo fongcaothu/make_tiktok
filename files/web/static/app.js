@@ -2689,8 +2689,17 @@ function isTtsJob(kind) {
 // khong co clip cho nao.
 function jobKind(j) {
   const k = (j && j.kind) || 'render';
-  if (k === 'article' && j && j.media_done) return 'article-voice';
-  if (k === 'competitor' && j && j.media_done) return 'competitor-voice';
+  // `media_done` chi noi "da tai xong media" va no BAT ROI KHONG TAT. Lay mot
+  // minh no de suy ra "dang doc giong" thi tu luc voice xong tro di client noi
+  // sai: mo timeline cua mot job tu dong luc no dang render van thay layer
+  // Voice chay thanh "Đang tạo giọng đọc… 94%".
+  //
+  // `area` la buoc that do chinh job bao ra (/api/job). Job nao chua bao buoc
+  // — job Nhap bai cua ban dung — thi giu luat cu, va o do no dung: job do KET
+  // THUC ngay sau khi doc giong.
+  const voice = j && (j.area ? j.area === 'voice' : j.media_done);
+  if (k === 'article' && voice) return 'article-voice';
+  if (k === 'competitor' && voice) return 'competitor-voice';
   return k;
 }
 
@@ -10464,7 +10473,11 @@ async function poll() {
   JOB_FOLDER = j.folder || JOB_FOLDER;
   JOB_PROGRESS = jobProgress(j);
   const curStep = (j.log || []).slice(-1)[0] || '';
+  // Job tu dong tu bao buoc cua no (`stage`). Ba nhan chung chung phia sau chi
+  // con la duong lui cho job khong bao gi — truoc day chung la tat ca, nen mo
+  // timeline luc job dang render van doc ra "đang tạo voice".
   const statusText = j.status === 'queued' ? 'đang chờ'
+    : j.stage ? j.stage
     : JOB_KIND === 'competitor' ? 'đang gỡ video đối thủ'
     : (isTtsJob(JOB_KIND) ? 'đang tạo voice' : 'đang tạo clip');
   setDockStatus(statusText, 'running', curStep);
@@ -10529,7 +10542,10 @@ async function reattachJob() {
   jobId = j.id; JOB_KIND = jobKind(j); JOB_FOLDER = cur;
   if (JOB_KIND === 'render') RENDER_REV = PLAN_REV;
   JOB_PROGRESS = j.progress || 0;
-  setDockStatus(isTtsJob(JOB_KIND) ? 'đang tạo voice' : 'đang tạo clip', 'running');
+  // `stage` la buoc that do job bao ra; chi khi job khong bao gi moi roi ve
+  // hai nhan chung chung.
+  setDockStatus(j.stage || (isTtsJob(JOB_KIND) ? 'đang tạo voice' : 'đang tạo clip'),
+                'running');
   updateBar();
   clearInterval(timer); timer = setInterval(poll, 700); poll();
 }
