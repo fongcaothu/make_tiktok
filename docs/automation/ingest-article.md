@@ -630,8 +630,8 @@ Bốn chỗ phải để ý:
 
 Tiêu đề hook là bài toán **khác hẳn** lời đọc, nên không dùng chung
 `REWRITE_SYS` được — dùng chung thì ra một đoạn văn. Nó chỉ một dòng, hiện
-**IN HOA** trong ô 800×224 (4 dòng ở line-height 56, tự thu nhỏ tới 34px — xem
-`templates/khongsocho/spec.json`), và người xem chỉ liếc chưa tới một giây.
+**IN HOA** trong ô 860×248 (4 dòng ở line-height 62, tự thu nhỏ tới 34px — xem
+`templates/Gear1news/spec.json`), và người xem chỉ liếc chưa tới một giây.
 
 Luật chính: đúng một dòng, 40-65 ký tự, vào thẳng chi tiết đắt nhất, bỏ mọi chữ
 dẫn nhập ("Nhìn lại", "Toàn cảnh", "Mới đây", "Cận cảnh"), **giữ nguyên chữ số**.

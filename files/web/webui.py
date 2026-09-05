@@ -294,34 +294,36 @@ def find_pillow_python():
     return None
 
 
+# Ke tu 2026-09-05 kenh chi dung MOT mau hook: bo Gear1news. Cac bo khac van
+# nam trong templates/ vi vach NGUON con lay so do o do (Gear1news khong co
+# phan "nguon"), nhung chung khong con la mau hook de chon nua.
+HOOK_BO = "Gear1news"
+
+
 def hook_templates():
-    """Danh sach mau hook. Id = "<bo>:<mau>", vd "khongsocho:", "dieucay:news"."""
-    out = []
-    for bo, spec in nguon_specs().items():
-        vs = spec.get("variants") or [{"id": "", "label": spec.get("label") or bo}]
-        for v in vs:
-            vid = str(v.get("id") or "")
-            out.append({"id": f"{bo}:{vid}",
-                        "label": (spec.get("label") or bo)
-                                 + (f" — {v.get('label') or vid}" if vid else "")})
-    return out
+    """Danh sach mau hook. Id = "<bo>:<mau>" — hien chi con "Gear1news:"."""
+    spec = nguon_specs().get(HOOK_BO)
+    if not spec:
+        return []
+    vs = spec.get("variants") or [{"id": "", "label": spec.get("label") or HOOK_BO}]
+    return [{"id": f"{HOOK_BO}:{v.get('id') or ''}",
+             "label": (spec.get("label") or HOOK_BO)
+                      + (f" — {v.get('label') or v.get('id')}" if v.get("id") else "")}
+            for v in vs]
 
 
 def split_tpl(template):
-    """Tach id mau. Chap nhan ca id cu ("news") de plan da luu van chay."""
+    """Tach id mau hook. Bo luon la HOOK_BO — id cu ("khongsocho:", "news") con
+    nam trong cac _plan.json da luu, doc lai chi de lay phan MAU, va chi giu no
+    khi HOOK_BO that su co mau do."""
     t = (template or "").strip()
-    specs = nguon_specs()
-    if ":" in t:
-        bo, var = t.split(":", 1)
-        if bo in specs:
-            return bo, var
-    if t:
-        for bo, spec in specs.items():          # id cu -> do trong cac variant
-            for v in spec.get("variants") or []:
-                if str(v.get("id")) == t:
-                    return bo, t
-    return (DEFAULT_BO if DEFAULT_BO in specs
-            else (next(iter(specs)) if specs else "")), ""
+    spec = nguon_specs().get(HOOK_BO)
+    if not spec:
+        return "", ""
+    var = t.split(":", 1)[1] if ":" in t else t
+    if var and any(str(v.get("id")) == var for v in spec.get("variants") or []):
+        return HOOK_BO, var
+    return HOOK_BO, ""
 
 
 def hook_status():
@@ -338,7 +340,7 @@ def hook_status():
 # (khac hook chi hien vai giay dau). Render tai cho bang Pillow theo so do trong
 # templates/<bo>/spec.json, khong qua Studio vi Studio khong co khai niem nay.
 NGUON_DIR = REPO_ROOT / "templates"
-DEFAULT_BO = "khongsocho"      # bo template mac dinh cua kenh
+DEFAULT_BO = "khongsocho"      # bo mac dinh cua VACH NGUON (hook: xem HOOK_BO)
 NGUON_LOCK = threading.Lock()
 NGUON_CACHE = {}
 
@@ -394,7 +396,7 @@ def run_tpl(arg, script=None, want_meta=False):
 
 def render_nguon_png(source_name, bo=""):
     """PNG RGBA 1080x1920, trong suot tru vach nguon."""
-    bo = bo or split_tpl("")[0]
+    bo = bo or DEFAULT_BO
     key = (bo, (source_name or "").strip())
     with NGUON_LOCK:
         if key in NGUON_CACHE:
@@ -2786,8 +2788,8 @@ Chỉ trả về lời đọc (có dấu ngoặc vuông ở những đoạn đã
 không ghi chú, không markdown."""
 
 # Tieu de hook la mot bai toan KHAC han loi doc, nen phai co prompt rieng:
-# no chi mot dong, hien IN HOA trong o 800x224 (4 dong o line-height 56, tu thu
-# nho toi 34px neu dai qua — xem templates/khongsocho/spec.json), va nguoi xem
+# no chi mot dong, hien IN HOA trong o 860x248 (4 dong o line-height 62, tu thu
+# nho toi 34px neu dai qua — xem templates/Gear1news/spec.json), va nguoi xem
 # chi liec no chua toi mot giay. Dung REWRITE_SYS cho no thi ra mot doan van.
 HOOK_SYS = """\
 Bạn viết TIÊU ĐỀ hiện trên thẻ mở đầu của một video tin tức TikTok.
@@ -4597,7 +4599,7 @@ def run_competitor_timeline_job(job_id, url, folder, made):
             KHONG co the hook. Do duoc tren mot ban render that: khung giay 1
             va giay 3 chi co vach nguon, khong co thẻ tieu de nao.
             """
-            return {"hook": ({"text": hook, "template": "khongsocho",
+            return {"hook": ({"text": hook, "template": HOOK_BO + ":",
                               "dur": 5.0, "at": 0.0} if hook else None),
                     "nguon": {"text": source_label, "bo": "khongsocho"}}
         (folder / "content_data.txt").write_text(
@@ -4609,7 +4611,7 @@ def run_competitor_timeline_job(job_id, url, folder, made):
                datetime.now().strftime("%Y-%m-%d")), encoding="utf-8")
         if hook:
             try:
-                make_hook(folder, hook, "khongsocho")
+                make_hook(folder, hook, HOOK_BO + ":")
             except Exception as e:
                 log(job, f"! khong dung duoc hook: {e}")
             try:
@@ -7165,7 +7167,7 @@ def run_import_url_job(job_id, url, render=False):
             folder, auto_plan(folder), timeline_load(folder),
             outputs=job.get("outputs"), title=title, script=script,
             when=art.get("date") or "", voice_total=voice_total, log_to=job)
-        make_hook(folder, title, "khongsocho")
+        make_hook(folder, title, HOOK_BO + ":")
         source = (art.get("site") or "").strip()
         if source:
             make_nguon(folder, source, "khongsocho")
@@ -7178,7 +7180,7 @@ def run_import_url_job(job_id, url, render=False):
                  if voice_out else [])
         music = automation_music(folder, voice_total)
         save_plan(folder, scenes,
-                  hook={"text": title, "template": "khongsocho",
+                  hook={"text": title, "template": HOOK_BO + ":",
                         "dur": 5.0, "at": 0.0},
                   nguon=({"text": source, "bo": "khongsocho"}
                          if source else None),

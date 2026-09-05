@@ -1,0 +1,27 @@
+{
+  "_doc": "Bo hook cua kenh Gear 1 VN. Toa do do tren ban thiet ke 1080x1920: goc tren-trai cua o chu, he toa do Figma. Bo nay CHI co lop hook — vach nguon van lay o bo khongsocho.",
+  "label": "Gear 1 VN | hook",
+  "canvas": {
+    "w": 1080,
+    "h": 1920
+  },
+  "hook": {
+    "_do": "Nen xuat thang tu Figma ra bg_hook_g1.png, da co alpha: trong suot hoan toan tren y=852, tu do do dan xuong day. Khong dung make_bg.py cho bo nay.",
+    "background": "bg_hook_g1.png",
+    "title": {
+      "font": "Montserrat",
+      "weight": "ExtraBold",
+      "size": 48,
+      "line_height": 62,
+      "min_size": 34,
+      "color": "#FFFFFF",
+      "x": 110,
+      "y": 1159,
+      "w": 860,
+      "h": 248,
+      "uppercase": true,
+      "align": "left",
+      "_do": "Figma: o chu 860x248, le trai 110 va le phai 110 (110+860+110 = 1080 = ca khung), cach mep tren cua khoi nen 307 va cach day khung 514. Khoi nen bat dau o y=851 (do lai tren bg_hook_g1.png: alpha = 0 cho toi 852), nen o chu o y=1158 va 1158+248+514 = 1920 dung bang chieu cao khung. Ghi 1159 chu khong phai 1158: Pillow neo dong dau theo ASCENT (anchor 'la') con Figma can khoi chu giua o line-height, lech (62-(47+13))/2 = +1. h=248 = dung 4 dong o line-height 62; min_size cho tieu de dai tu thu nho lai thay vi tran xuong duoi day khung."
+    }
+  }
+}

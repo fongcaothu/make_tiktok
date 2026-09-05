@@ -39,7 +39,7 @@ Cách kiểm thủ công đã dùng suốt quá trình phát triển:
 
 - **Hai bộ vẽ Pillow sau khi đổi interpreter**: `hook.ready = true` chỉ nói
   "có tìm thấy python có Pillow", **không** nói là vẽ được. Phải render thật —
-  `GET /api/hook-preview?text=…&template=khongsocho:` và
+  `GET /api/hook-preview?text=…&template=Gear1news:` và
   `GET /api/text-preview?j=<style>` — rồi kiểm magic PNG, kích thước
   1080×1920, và **số pixel có alpha > 0** (ảnh trong suốt hoàn toàn vẫn là một
   PNG hợp lệ). Đo được sau khi chuyển sang Pillow 11.3.0 của venv VieNeu: hook

@@ -7,13 +7,27 @@
 Hai lớp phủ PNG có alpha, sinh bởi `files/engine/tpl_render.py` theo số đo trong
 `templates/<bộ>/spec.json`:
 
-- **hook** — nền gradient + logo + ngày (tự lấy hôm nay) + tiêu đề, tự xuống
-  dòng và thu nhỏ cho vừa ô, mờ dần 0.5s cuối rồi tắt
+- **hook** — nền gradient + logo + tiêu đề, tự xuống dòng và thu nhỏ cho vừa
+  ô, mờ dần 0.5s cuối rồi tắt (bộ cũ còn vẽ thêm ngày hôm nay)
 - **nguồn** — vạch `Theo: <tên nguồn>` + logo, phủ suốt video, ghi thẳng ra
   `nguon.png` trong folder ngay khi gõ tên
 
-Đổi thiết kế thì sửa `spec.json`, không sửa code. Có hai bộ: `khongsocho`
-(mặc định) và `dieucay` (3 mẫu).
+Đổi thiết kế thì sửa `spec.json`, không sửa code.
+
+**Từ 2026-09-05 kênh chỉ còn MỘT mẫu hook: `Gear1news`.** `HOOK_BO` trong
+`webui.py` chốt điều đó — `hook_templates()` chỉ trả về đúng bộ ấy, và
+`split_tpl()` kéo mọi id cũ (`khongsocho:`, `dieucay:news`, `news`) về nó, nên
+`_plan.json` đã lưu từ trước vẫn chạy chứ không vỡ.
+
+Hai bộ cũ (`khongsocho`, `dieucay`) **vẫn phải ở lại trong `templates/`**:
+`Gear1news/spec.json` chỉ có phần `hook`, còn **vạch nguồn lấy số đo ở
+`khongsocho`** (`DEFAULT_BO`). Hai hằng số đó là hai việc khác nhau — đừng gộp.
+
+Số đo của `Gear1news`: ô chữ `860×248` ở `110,1158` (lề trái và phải đều 110,
+cách mép trên khối nền 307, cách đáy khung 514 — `1158+248+514 = 1920`),
+Montserrat ExtraBold 48/62, IN HOA, thu nhỏ tới 34px. Nền `bg_hook_g1.png` xuất
+thẳng từ Figma, **đã có alpha sẵn**: trong suốt hoàn toàn tới `y=852` rồi đặc
+dần xuống đáy — không phải gỡ nền `#1E1E1E` như bản `khongsocho` dưới đây.
 
 **`khongsocho/hook-bg.png` xuất thẳng từ Figma**, không dựng lại bằng code được
 — file thiết kế `STM7svv93QnvF4oPK7Lllc` ("Khong so cho"), trang
@@ -37,8 +51,9 @@ Hai chỗ phải để ý khi lấy ảnh nền mới từ Figma:
 - **`y` của tiêu đề trong `spec.json` KHÔNG bằng `y` của ô chữ bên Figma.**
   Pillow neo dòng đầu theo ascent (anchor `la`), Figma căn khối chữ vào giữa ô
   `line-height` — lệch đúng `(line_height − (ascent + descent)) / 2`. Với
-  Montserrat SemiBold 48/52 là −4, nên ô Figma ở `1330` phải ghi `1326`. Ngày
-  thì neo theo `baseline` nên không dính chuyện này.
+  Montserrat SemiBold 48/52 là −4, nên ô Figma ở `1330` phải ghi `1326`; với
+  Montserrat ExtraBold 48/62 của `Gear1news` là **+1**, nên ô Figma ở `1158`
+  ghi `1159`. Ngày thì neo theo `baseline` nên không dính chuyện này.
 
 ### Layer B-roll và layer Chữ
 
