@@ -8,6 +8,11 @@
   "hook": {
     "_do": "Nen xuat thang tu Figma ra bg_hook_g1.png, da co alpha: trong suot hoan toan tren y=852, tu do do dan xuong day. Khong dung make_bg.py cho bo nay.",
     "background": "bg_hook_g1.png",
+    "gradient": {
+      "_do": "Dai chuyen sac cua chinh file nen, do tren alpha o HAI MEP trai/phai (x<20, x>1060) — cho khong khoi hinh nao che, nen do duoc ban than lop gradient. Tren 851 la trong suot hoan toan, tu 1342 tro xuong la dac hoan toan; giua dai (1096) alpha dung 50%. Canh mo dau cua tin tu dong cho mep duoi anh rot vao day de khong con mot duong cat nam tro tren nen — xem automation_open_shot().",
+      "top": 851,
+      "bottom": 1342
+    },
     "title": {
       "font": "Montserrat",
       "weight": "ExtraBold",

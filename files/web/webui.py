@@ -326,6 +326,22 @@ def split_tpl(template):
     return HOOK_BO, ""
 
 
+def hook_gradient(bo=None):
+    """Dai chuyen sac cua the hook — `(dinh, day)` trong he toa do 1080x1920.
+
+    So do nam trong `spec.json`, KHONG cam trong code: no la mot dac diem cua
+    ban thiet ke, do tren chinh file nen. Bo nao khong khai bao thi tra None va
+    canh mo dau giu nguyen mac dinh.
+    """
+    g = (((nguon_specs().get(bo or HOOK_BO) or {}).get("hook") or {})
+         .get("gradient") or {})
+    try:
+        top, bot = float(g["top"]), float(g["bottom"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return (top, bot) if 0 < top < bot else None
+
+
 def hook_status():
     sp = nguon_specs()
     if not sp:
@@ -6789,6 +6805,7 @@ def build_article_timeline(folder, plan, tl, texts=(), rows=(), outputs=(),
         5. `automation_fill_scenes()`     lap not o do bang anh da co
         6. `automation_motions()`         dat chuyen dong
         7. `video_blocks()`               video cua bai vao vai tro A / B / C
+        8. `automation_open_shot()`       canh dau ngoi vao dai gradient hook
 
     Truoc day day la HAI ban: mot ban Python cho automation, mot ban JavaScript
     cho ban dung (`expandWebArticleSources` / `sceneSourceFill` / `artMotions`).
@@ -6838,6 +6855,10 @@ def build_article_timeline(folder, plan, tl, texts=(), rows=(), outputs=(),
     # cac buoc tren vua dung.
     scenes, voice_at, vinfo = video_blocks(
         folder, scenes, stat, media_now(), voice_total, title, script, say)
+    # Buoc 8: canh mo dau ngoi vao dai chuyen sac cua the hook. Sau buoc 7 vi
+    # buoc do moi chot duoc canh nao that su dung dau.
+    if motions:
+        scenes = automation_open_shot(folder, scenes)
     return scenes, {**stat, "added": added, "reds": reds, "filled": filled,
                     "need": left, "voice_at": voice_at, **vinfo}
 
@@ -6942,6 +6963,71 @@ def automation_motions(folder, scenes, seed=None):
         except (ZeroDivisionError, ValueError, OSError, RuntimeError):
             row["motion"] = "still"
         previous = row["motion"]
+    return rows
+
+
+# Canh mo dau: tu ty le nay tro len moi tinh la "anh ngang". Anh gan vuong
+# ngoi vao dai chuyen sac se phai phong to den muc mat net.
+OPEN_LANDSCAPE = 1.2
+# Bien do zoom ma engine nham toi (`ENGINE.zoom_room(want=0.16)`). Dung o day
+# cho DUNG mot viec: chua san chung ay be ngang de cu lia khong lo ra vien blur.
+OPEN_ZOOM = 0.16
+
+
+def automation_open_shot(folder, scenes, seed=None):
+    """Canh MO DAU: anh ngang thi cho mep duoi rot vao dai chuyen sac cua hook.
+
+    Canh dau nam duoi the hook. De mac dinh (`center`, 100%) thi anh ngang noi
+    giua khung, va mep duoi cua no la mot DUONG CAT nam tro giua vung con trong
+    suot cua the hook — phia duoi duong do la vien blur cua chinh no. Day anh
+    len sat mep tren rồi phong sao cho mep duoi rot vao dai chuyen sac thi cai
+    duong do bi chinh gradient nuot mat.
+
+    Hai rang buoc, dung nhu yeu cau:
+
+    - **chieu cao** — mep duoi = `W * scale / ty_le`, nham vao GIUA dai
+      (alpha 50%). Ra ngoai dai o phia tren la lo duong cat, nen khi tran
+      chat luong ep scale xuong thap hon dinh dai thi tha KHONG dong gi.
+    - **be ngang** — `scale` luon > 100 nen anh tran ra hai ben, con du cho cho
+      cu lia/phong. Voi `OPEN_LANDSCAPE = 1.2` thi scale nho nhat da la 121,8%,
+      nhung san bang `1 + OPEN_ZOOM` van viet ra day de rang buoc nay khong
+      bien mat neu ai do ha nguong "anh ngang" xuong.
+
+    Chay SAU `video_blocks()`: buoc do co the chen video cua bai len dau, luc
+    do canh mo dau khong con la canh ma `automation_motions()` da danh so 0.
+    Video thi bo qua — no da co chuyen dong that cua chinh no.
+    """
+    rows = [dict(x) for x in (scenes or []) if isinstance(x, dict)]
+    band = hook_gradient()
+    if not rows or not band:
+        return rows
+    row = rows[0]
+    src = str(row.get("src") or "")
+    path = Path(folder) / src
+    if not src or not path.is_file() or path.suffix.lower() in ENGINE.VID_EXT:
+        return rows
+    try:
+        w, h = ENGINE.dims_of(path)
+    except (OSError, ValueError, RuntimeError):
+        return rows
+    if not w or not h or w / h < OPEN_LANDSCAPE:
+        return rows
+    ratio = w / h
+    seam = (band[0] + band[1]) / 2
+    scale = max(seam * ratio / ENGINE.W, 1.0 + OPEN_ZOOM)
+    # Khong phong source qua nguong cua engine, va chua phan cho cu zoom.
+    scale = min(scale, w * ENGINE.MAX_UPSCALE / (ENGINE.W * (1 + OPEN_ZOOM)))
+    if ENGINE.W * scale / ratio < band[0]:
+        return rows            # anh qua nho: keo len la lo duong cat -> de yen
+    row["align"] = "top"
+    row["scale"] = round(scale * 100, 1)
+    # `pan_*` cat kin khung nen KHONG doc align/scale (xem build_clip): de
+    # nguyen mot cu pan o day la vut ca hai so vua tinh. Doi sang mot kieu
+    # dung khung letterbox.
+    if row.get("motion") not in ENGINE.USES_FIT or row.get("motion") == "still":
+        menu = [m for m in ENGINE.motion_menu(path)
+                if m in ENGINE.USES_FIT and m != "still"]
+        row["motion"] = random.Random(seed).choice(menu) if menu else "still"
     return rows
 
 

@@ -716,7 +716,47 @@ Số đo của bộ này nằm ở [`../webui/overlays.md`](../webui/overlays.md
 4. automation_scene_fill()       AI đặt hàng ảnh cho TỪNG ô đỏ
 5. automation_fill_scenes()      lấp nốt ô đỏ bằng ảnh đã có trong project
 6. automation_motions()          đặt chuyển động
+7. video_blocks()                video của bài vào vai trò A / B / C / D
+8. automation_open_shot()        cảnh đầu ngồi vào dải gradient của hook
 ```
+
+### Cảnh mở đầu ngồi vào dải chuyển sắc — `automation_open_shot()`
+
+*(2026-09-05)* Cảnh đầu nằm dưới thẻ hook. Để mặc định (`center`, 100%) thì ảnh
+ngang nổi giữa khung, và **mép dưới của nó là một đường cắt nằm trơ** giữa vùng
+còn trong suốt của thẻ hook — dưới đường đó là viền blur của chính nó. Đẩy ảnh
+lên sát mép trên rồi phóng sao cho mép dưới rơi vào dải chuyển sắc thì đường đó
+bị chính gradient nuốt mất.
+
+Hai ràng buộc, và cả hai đều đo được:
+
+| | luật | đo được |
+|---|---|---|
+| **chiều cao** | mép dưới `= W × scale ÷ tỉ_lệ`, nhắm vào **giữa dải** (alpha 50%) | 16:9 → 180,5% · 3:2 → 152,3% · 4:3 → 135,4%, mép dưới đều rơi `1096` |
+| **chiều ngang** | `scale` luôn > 100 nên ảnh tràn ra hai bên, còn chỗ cho cú lia | tràn 21,8% (tỉ lệ 1,2) đến 80,5% (16:9) |
+
+Số đo dải lấy từ `spec.json` (`hook.gradient`), **không cắm trong code** — nó là
+đặc điểm của bản thiết kế, đo trên chính file nền: alpha ở hai mép trái/phải,
+chỗ không khối hình nào che. Bộ `Gear1news` là `851 → 1342`.
+
+Bốn chỗ phải để ý:
+
+- **`pan_*` bỏ qua `align`/`scale`** — nó cắt kín khung nên không có viền để
+  letterbox (xem `build_clip()` và `USES_FIT`). Mà `automation_motions()` lại
+  ưu tiên đúng một cú pan cho cảnh 0. Để nguyên là vứt cả hai số vừa tính, nên
+  cảnh đầu được đổi sang một kiểu dùng khung letterbox.
+- **Chạy SAU `video_blocks()`.** Bước đó chèn video của bài lên đầu được, lúc ấy
+  cảnh mở đầu không còn là cảnh mà `automation_motions()` đánh số 0.
+- **Ảnh quá nhỏ thì KHÔNG động gì.** Kéo lên cho vừa dải sẽ phải phóng quá
+  `MAX_UPSCALE`; ép xuống dưới ngưỡng đó thì mép dưới trồi lên trên dải, tức lộ
+  đúng cái đường cắt định giấu. Thà để mặc định.
+- **Ảnh dọc và ảnh gần vuông cũng để yên** (`OPEN_LANDSCAPE = 1.2`): chúng đã
+  cao sẵn, ngồi vào dải là phải phóng đến mức mất nét.
+
+Kiểm chứng bằng render thật (`files/tests/test_brand_default.py` giữ phần số):
+ảnh 1800×1200, `scale 152,3` + `align top` → mép dưới ở **1097** trên khung xuất
+ra, đúng con số tính trước; chạy `drift_l2r` thì mép đó đi trong khoảng
+**1088–1119**, vẫn nằm gọn trong dải `851–1342`.
 
 | | trước | giờ |
 |---|---|---|

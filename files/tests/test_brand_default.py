@@ -12,6 +12,7 @@ ra sai bo. Test nay giu dung mot dieu: moi duong deu di qua HOOK_BO/DEFAULT_BO,
 va id mau CU trong `_plan.json` da luu van chay chu khong vo.
 """
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -122,6 +123,78 @@ class RenderTest(unittest.TestCase):
                              webui.render_hook_png("Tin thu nghiem", f"{BO}:"))
             self.assertEqual(n.read_bytes(),
                              webui.render_nguon_png("vietnamnet", BO))
+
+
+class OpenShotTest(unittest.TestCase):
+    """Canh mo dau ngoi vao dai chuyen sac cua the hook.
+
+    Hai rang buoc cua yeu cau, do bang so chu khong nhin bang mat:
+    mep DUOI cua anh phai roi trong dai gradient, va anh phai con TRAN ra hai
+    ben du de mot cu lia/phong khong lo vien blur.
+    """
+
+    def setUp(self):
+        if getattr(webui, "ENGINE", None) is None:
+            webui.ENGINE = webui.load_engine(
+                ROOT / "files" / "engine" / "make_tiktok.py")
+        self.py = webui.PILLOW_PY or webui.find_pillow_python()
+        if not self.py:
+            self.skipTest("khong co python nao co Pillow")
+        self.dir = Path(tempfile.mkdtemp())
+
+    def img(self, name, w, h):
+        subprocess.run(
+            [str(self.py), "-c",
+             "from PIL import Image;import sys;"
+             "Image.new('RGB',(int(sys.argv[2]),int(sys.argv[3])),"
+             "(20,80,160)).save(sys.argv[1])", str(self.dir / name),
+             str(w), str(h)], check=True, capture_output=True)
+        return name
+
+    def shot(self, name, w, h, motion="pan_lr"):
+        src = self.img(name, w, h)
+        return webui.automation_open_shot(
+            self.dir, [{"src": src, "dur": 4.0, "motion": motion},
+                       {"src": src, "dur": 4.0, "motion": "zoom_in"}])
+
+    def test_the_template_declares_its_gradient(self):
+        self.assertIsNotNone(webui.hook_gradient(),
+                             "spec.json thieu hook.gradient")
+
+    def test_landscape_bottom_edge_lands_inside_the_gradient(self):
+        top, bot = webui.hook_gradient()
+        W = webui.ENGINE.W
+        for name, w, h in (("a.jpg", 1920, 1080), ("b.jpg", 1800, 1200),
+                           ("c.jpg", 1600, 1200), ("d.jpg", 1440, 1200)):
+            row = self.shot(name, w, h)[0]
+            self.assertEqual(row["align"], "top", name)
+            edge = W * (row["scale"] / 100) / (w / h)
+            self.assertGreater(edge, top, f"{name}: mep duoi tren dai gradient")
+            self.assertLess(edge, bot, f"{name}: mep duoi duoi dai gradient")
+
+    def test_it_stays_wide_enough_to_animate(self):
+        for name, w, h in (("a.jpg", 1920, 1080), ("d.jpg", 1440, 1200)):
+            row = self.shot(name, w, h)[0]
+            self.assertGreaterEqual(row["scale"] / 100, 1 + webui.OPEN_ZOOM,
+                                    f"{name}: khong du be ngang de lia")
+
+    def test_a_pan_is_traded_for_a_motion_that_reads_align_and_scale(self):
+        """`pan_*` cat kin khung nen bo qua align/scale — de lai la vut ca hai."""
+        row = self.shot("a.jpg", 1920, 1080, motion="pan_lr")[0]
+        self.assertIn(row["motion"], webui.ENGINE.USES_FIT)
+        self.assertNotEqual(row["motion"], "still")
+
+    def test_only_the_first_scene_moves(self):
+        rows = self.shot("a.jpg", 1920, 1080)
+        self.assertNotIn("align", rows[1])
+        self.assertNotIn("scale", rows[1])
+
+    def test_portrait_square_and_tiny_are_left_alone(self):
+        for name, w, h in (("p.jpg", 1080, 1440), ("s.jpg", 1200, 1200),
+                           ("t.jpg", 640, 360)):
+            row = self.shot(name, w, h)[0]
+            self.assertNotIn("scale", row, name)
+            self.assertEqual(row["motion"], "pan_lr", name)
 
 
 if __name__ == "__main__":
