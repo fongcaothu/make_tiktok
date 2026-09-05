@@ -19,9 +19,18 @@ Hai lớp phủ PNG có alpha, sinh bởi `files/engine/tpl_render.py` theo số
 `split_tpl()` kéo mọi id cũ (`khongsocho:`, `dieucay:news`, `news`) về nó, nên
 `_plan.json` đã lưu từ trước vẫn chạy chứ không vỡ.
 
-Hai bộ cũ (`khongsocho`, `dieucay`) **vẫn phải ở lại trong `templates/`**:
-`Gear1news/spec.json` chỉ có phần `hook`, còn **vạch nguồn lấy số đo ở
-`khongsocho`** (`DEFAULT_BO`). Hai hằng số đó là hai việc khác nhau — đừng gộp.
+Vạch nguồn cũng chuyển sang `Gear1news` luôn (`DEFAULT_BO = HOOK_BO`), nhưng
+**hai hằng số đó vẫn là hai việc khác nhau** — một bộ có thể chỉ có `hook` mà
+không có `nguon`, đừng gộp lại. Hai bộ cũ (`khongsocho`, `dieucay`) ở lại trong
+`templates/` để plan cũ còn đọc được.
+
+**Vạch nguồn của `Gear1news` không có file nền.** Chữ giữ y nguyên số đo bản
+`khongsocho` (Inter 38.95, lề trái 78, baseline 216, `Regular` + `ExtraBold`),
+chỉ đổi chữ dẫn `Theo: ` → `Nguồn: `; phần hình là `logohead.png` dán riêng.
+Vì vậy `tpl_render.py` có thêm `paste_logo()`: bộ cũ nướng logo sẵn trong file
+nền, bộ này thì không có nền nào để nướng vào. Logo đặt ở `915,161` — mép phải
+của nét chữ rơi đúng `1080−78 = 1002`, đối xứng với lề trái 78 của chữ, còn tâm
+logo `201.5` thẳng hàng với tâm khối chữ HOA của vạch nguồn.
 
 Số đo của `Gear1news`: ô chữ `860×248` ở `110,1158` (lề trái và phải đều 110,
 cách mép trên khối nền 307, cách đáy khung 514 — `1158+248+514 = 1920`),

@@ -159,6 +159,32 @@ def draw_credit(canvas, part, bo, name):
     return ok and r2
 
 
+def paste_logo(canvas, part, bo):
+    """Dan logo (PNG co alpha) len canvas theo so do trong spec.
+
+    Bo khongsocho nuong logo san trong file nen; bo Gear1news thi lop nguon
+    KHONG co file nen, logo la mot file rieng nen phai dan o day. `w` de trong
+    thi giu nguyen co goc cua file.
+    """
+    from PIL import Image
+    lg = part.get("logo") or {}
+    f = lg.get("file")
+    if not f:
+        return
+    src = TPL / bo / f
+    if not src.is_file():
+        raise SystemExit(f"khong co logo {src}")
+    with Image.open(src) as im:
+        im = im.convert("RGBA")
+        w = lg.get("w")
+        if w:
+            w = int(round(float(w)))
+            im = im.resize((w, max(1, round(im.height * w / im.width))),
+                           Image.Resampling.LANCZOS)
+        canvas.alpha_composite(im, (int(round(float(lg.get("x", 0)))),
+                                    int(round(float(lg.get("y", 0))))))
+
+
 def main():
     from PIL import Image
     a = json.load(sys.stdin)
@@ -187,6 +213,7 @@ def main():
         has_bg = False
 
     real = True
+    paste_logo(canvas, sec, bo)
     if part_name == "nguon":
         real = draw_credit(canvas, dict(sec.get("credit") or {}), bo,
                            a.get("text"))

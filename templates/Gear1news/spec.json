@@ -23,5 +23,24 @@
       "align": "left",
       "_do": "Figma: o chu 860x248, le trai 110 va le phai 110 (110+860+110 = 1080 = ca khung), cach mep tren cua khoi nen 307 va cach day khung 514. Khoi nen bat dau o y=851 (do lai tren bg_hook_g1.png: alpha = 0 cho toi 852), nen o chu o y=1158 va 1158+248+514 = 1920 dung bang chieu cao khung. Ghi 1159 chu khong phai 1158: Pillow neo dong dau theo ASCENT (anchor 'la') con Figma can khoi chu giua o line-height, lech (62-(47+13))/2 = +1. h=248 = dung 4 dong o line-height 62; min_size cho tieu de dai tu thu nho lai thay vi tran xuong duoi day khung."
     }
+  },
+  "nguon": {
+    "_do": "Bo nay KHONG co file nen cho lop nguon: chu ve trong suot, logo dan tu logohead.png. So do chu giu y nguyen ban khongsocho (Inter 38.95, le trai 78, baseline 216), chi doi chu dan 'Theo: ' thanh 'Nguon: '.",
+    "credit": {
+      "font": "Inter",
+      "weight": "ExtraBold",
+      "size": 38.95,
+      "color": "#FFFFFF",
+      "prefix": "Nguồn: ",
+      "prefix_weight": "Regular",
+      "x": 78,
+      "baseline": 216
+    },
+    "logo": {
+      "_do": "logohead.png 93x81, dan nguyen co goc. x 915: mep phai cua net chu (915+87) = 1002 = 1080-78, doi xung voi le trai 78 cua chu. y 161: tam logo (161+81/2 = 201.5) thang hang voi tam khoi chu HOA cua vach nguon (baseline 216, cap-height 29 -> tam 201.5).",
+      "file": "logohead.png",
+      "x": 915,
+      "y": 161
+    }
   }
 }

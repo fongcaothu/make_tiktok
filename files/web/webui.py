@@ -340,7 +340,10 @@ def hook_status():
 # (khac hook chi hien vai giay dau). Render tai cho bang Pillow theo so do trong
 # templates/<bo>/spec.json, khong qua Studio vi Studio khong co khai niem nay.
 NGUON_DIR = REPO_ROOT / "templates"
-DEFAULT_BO = "khongsocho"      # bo mac dinh cua VACH NGUON (hook: xem HOOK_BO)
+DEFAULT_BO = HOOK_BO           # bo mac dinh cua VACH NGUON — nay cung mot bo
+                               # voi hook, nhung van la HAI viec khac nhau:
+                               # Gear1news co ca "hook" lan "nguon", cac bo cu
+                               # chi con nam do de plan cu doc lai duoc.
 NGUON_LOCK = threading.Lock()
 NGUON_CACHE = {}
 
@@ -445,7 +448,7 @@ def archive(old, folder, sub):
     return dest
 
 
-def make_nguon(folder, source_name, bo="khongsocho"):
+def make_nguon(folder, source_name, bo=""):
     """Ghi nguon.png vao folder. Tra ve (duong dan, co doi khong)."""
     data = render_nguon_png(source_name, bo)
     olds = [f for f in sorted(folder.iterdir())
@@ -480,7 +483,7 @@ def ensure_nguon(job, folder, ng_opt):
         return                      # khong khai bao nguon -> bo qua lop nay
     try:
         dest, changed = make_nguon(folder, name,
-                                   (ng_opt or {}).get("bo") or "khongsocho")
+                                   (ng_opt or {}).get("bo") or DEFAULT_BO)
         log(job, f"nguon: {dest.name}" + ("" if changed else "  (khong doi)"))
     except Exception as e:
         log(job, f"! khong dung duoc lop nguon: {e}")
@@ -502,7 +505,7 @@ def render_hook_png(text, template):
             return HOOK_CACHE[key]
     bo, var = split_tpl(template)
     # Kieu ngay la mot phan cua thiet ke, khong phai hang so cua tool: bo
-    # khongsocho ve "13-08-2026", bo khac van "%d/%m/%Y" nhu cu.
+    # bo nao khai bao "format" thi theo bo do, khong thi "%d/%m/%Y" nhu cu.
     fmt = (((nguon_specs().get(bo) or {}).get("hook") or {})
            .get("date") or {}).get("format") or "%d/%m/%Y"
     data = run_tpl({"part": "hook", "bo": bo, "variant": var, "text": text,
@@ -4601,7 +4604,7 @@ def run_competitor_timeline_job(job_id, url, folder, made):
             """
             return {"hook": ({"text": hook, "template": HOOK_BO + ":",
                               "dur": 5.0, "at": 0.0} if hook else None),
-                    "nguon": {"text": source_label, "bo": "khongsocho"}}
+                    "nguon": {"text": source_label, "bo": DEFAULT_BO}}
         (folder / "content_data.txt").write_text(
             "# Giai ma doi thu\n[LINK]\n%s\n[CAPTION]\n%s\n[SAPO_HOOK]\n%s\n"
             "[VOICE_CONTENT]\n%s\n[VOICE_MARKS]\n%s\n[NGUON]\n%s\n"
@@ -4615,7 +4618,7 @@ def run_competitor_timeline_job(job_id, url, folder, made):
             except Exception as e:
                 log(job, f"! khong dung duoc hook: {e}")
             try:
-                make_nguon(folder, source_label, "khongsocho")
+                make_nguon(folder, source_label, DEFAULT_BO)
             except Exception as e:
                 log(job, f"! khong dung duoc nguon: {e}")
         lock_beat("Đang tạo giọng đọc (TTS)", "voice", 48)
@@ -7170,7 +7173,7 @@ def run_import_url_job(job_id, url, render=False):
         make_hook(folder, title, HOOK_BO + ":")
         source = (art.get("site") or "").strip()
         if source:
-            make_nguon(folder, source, "khongsocho")
+            make_nguon(folder, source, DEFAULT_BO)
         # Hook (vai tro A) nam TRUOC loi doc va giu tieng that, nen voice phai
         # doi no xong. Bo qua `voice_at` la voice de len hook — dung loi ma
         # duong video doi thu da mac va da sua hom nay.
@@ -7182,7 +7185,7 @@ def run_import_url_job(job_id, url, render=False):
         save_plan(folder, scenes,
                   hook={"text": title, "template": HOOK_BO + ":",
                         "dur": 5.0, "at": 0.0},
-                  nguon=({"text": source, "bo": "khongsocho"}
+                  nguon=({"text": source, "bo": DEFAULT_BO}
                          if source else None),
                   clips={"voice": voice, "music": music,
                          "broll": None, "text": None})
@@ -10250,7 +10253,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not ng["ready"]:
                     return self.send_json({"error": ng["why"]}, 400)
                 data = render_nguon_png(q.get("text", ""),
-                                        q.get("bo", "") or "khongsocho")
+                                        q.get("bo", "") or DEFAULT_BO)
                 self.send_response(200)
                 self.send_header("Content-Type", "image/png")
                 self.send_header("Content-Length", str(len(data)))
@@ -11526,7 +11529,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not folder.is_dir() or not is_project(folder):
                     return self.send_json({"error": "folder khong hop le"}, 400)
                 dest, changed = make_nguon(folder, data.get("text") or "",
-                                           data.get("bo") or "khongsocho")
+                                           data.get("bo") or DEFAULT_BO)
                 return self.send_json({"path": str(dest), "name": dest.name,
                                        "changed": changed})
             if u.path == "/api/voice-delete":
