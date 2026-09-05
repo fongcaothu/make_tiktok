@@ -416,10 +416,10 @@ def nguon_status():
     sp = nguon_specs()
     if not sp:
         return {"ready": False, "why": "Chua co templates/<bo>/spec.json.",
-                "bo": [], "missing": []}
+                "bo": [], "default": DEFAULT_BO, "missing": []}
     if not PILLOW_PY:
         return {"ready": False, "why": "Khong tim thay python co Pillow.",
-                "bo": list(sp), "missing": []}
+                "bo": list(sp), "default": DEFAULT_BO, "missing": []}
     miss = []
     for name, spec in sp.items():
         d0 = NGUON_DIR / name
@@ -429,7 +429,10 @@ def nguon_status():
             if sec and b and not (d0 / b).is_file():
                 miss.append(f"{name}/{b}")
     return {"ready": True, "bo": [b for b, v in sp.items() if v.get("nguon")],
-            "missing": miss,
+            # Bo mac dinh phai do SERVER noi ra. Truoc day app.js lay bo dau
+            # danh sach, tuc phu thuoc vao thu tu chu cai cua ten thu muc —
+            # them mot bo ten "Abc" la vach nguon doi bo ma khong ai sua gi.
+            "default": DEFAULT_BO, "missing": miss,
             "why": "" if not miss else "thieu file nen: " + ", ".join(miss)}
 
 

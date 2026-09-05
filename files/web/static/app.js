@@ -176,7 +176,7 @@ let AUTLOCK = false, PROJECT_EVENTS = null, PROJECT_EVENT_REV = null;
 let PROJECT_EVENT_BUSY = false, PROJECT_EVENT_TIMER = null;
 let AUTOMATION_MARKER_LOCK = null;
 let TTS = null, HOOK = null, MUSIC = [], MUSICDIR = '', MUSICDB = -9, VOICEDB = 0;
-let NGUON = null, NGTEXT = '', NGBO = 'khongsocho';   // lop nguon
+let NGUON = null, NGTEXT = '', NGBO = 'Gear1news';    // lop nguon
 let AI = null;                                        // viet lai bang OpenAI
 let YTDLP = false;
 let FBC = null;    // {ready, why, ai, ai_why, ...} — nhập bài Facebook
@@ -10940,7 +10940,8 @@ addEventListener('resize', () => {          // luon vua khung khi doi kich thuoc
 api('/api/init').then(d => {
   TTS = d.tts; HOOK = d.hook; MUSIC = d.music; MUSICDIR = d.musicdir;
   AI = d.ai || {ready: false, why: 'không rõ'};
-  NGUON = d.nguon; NGBO = (d.nguon.bo || [])[0] || 'khongsocho';
+  // bo mac dinh lay tu server (`default`), khong doan bang bo dau danh sach
+  NGUON = d.nguon; NGBO = d.nguon.default || (d.nguon.bo || [])[0] || NGBO;
   TEXTC = d.text;
   CROPS = d.crops || [''];
   if (d.remotion && Array.isArray(d.remotion.motions) && d.remotion.motions.length) {

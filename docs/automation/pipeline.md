@@ -682,6 +682,28 @@ nhập bài, sai số một hai ngày.
 
 ---
 
+## Bộ nhận diện mặc định của cả ba đường: `Gear1news`
+
+*(2026-09-05)* Lấy tin trên bàn dựng, tự động qua web UI, tự động qua Telegram —
+cả ba đều lấy hook và vạch nguồn từ bộ **`Gear1news`**. Hai hằng số trong
+`webui.py` chốt việc đó, **không đường nào được cắm tên bộ vào code nữa**:
+
+| hằng số | quyết định |
+|---|---|
+| `HOOK_BO` | thẻ hook — và hiện là **mẫu hook duy nhất** được chào ra UI |
+| `DEFAULT_BO` | vạch nguồn (`= HOOK_BO`, nhưng vẫn là hai câu hỏi khác nhau) |
+
+Bàn dựng thì hỏi server chứ không tự đoán: `nguon_status()` trả thêm khoá
+`default`, `app.js` đọc đúng khoá đó. Trước đây nó lấy **bộ đầu danh sách**, tức
+phụ thuộc vào thứ tự chữ cái của tên thư mục — thêm một bộ tên `Abc` là vạch
+nguồn đổi bộ mà không ai sửa gì.
+
+`_plan.json` lưu từ trước mang id cũ (`khongsocho:`, `dieucay:news`, `news`):
+`split_tpl()` kéo hết về bộ mới nên plan cũ vẫn dựng được, chỉ là ra hook mới.
+`files/tests/test_brand_default.py` giữ cả ba điều trên.
+
+Số đo của bộ này nằm ở [`../webui/overlays.md`](../webui/overlays.md).
+
 ## Một pipeline cho CẢ BA đường — `build_article_timeline()`
 
 *(gộp 2026-09-03)*
