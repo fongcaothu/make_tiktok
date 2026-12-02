@@ -29,6 +29,35 @@ def load_spec(bo):
     return json.loads(f.read_text(encoding="utf-8"))
 
 
+# Font du phong khi thieu font mau. macOS giu nguyen Arial nhu cu (ban render
+# cu khong doi); Linux/WSL va Windows khong co /System/Library nen thu tiep
+# DejaVu/Liberation, Arial cua Windows, roi Montserrat di kem du an.
+FALLBACK_FONTS = {
+    True: ("/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+           "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+           "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+           "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+           "C:/Windows/Fonts/arialbd.ttf"),
+    False: ("/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "C:/Windows/Fonts/arial.ttf"),
+}
+
+
+def fallback_font(heavy, px, first=None):
+    """Font he thong dau tien co that; khong co thi Montserrat cua du an."""
+    from PIL import ImageFont
+    cands = ([first] if first else []) + list(FALLBACK_FONTS[bool(heavy)])
+    bundled = ROOT / "templates"
+    cands += sorted(str(p) for p in bundled.glob("*/fonts/Montserrat*.ttf"))
+    for c in cands:
+        if c and Path(c).is_file():
+            return ImageFont.truetype(c, px)
+    return ImageFont.load_default(px)
+
+
 def pick_font(bo, family, weight, size):
     """Font dung thiet ke; thieu thi lay font he thong gan nhat.
 
@@ -57,9 +86,9 @@ def pick_font(bo, family, weight, size):
                 continue
 
     heavy = "bold" in str(weight).lower() or "black" in str(weight).lower()
-    fb = ("/System/Library/Fonts/Supplemental/Arial Black.ttf" if heavy
-          else "/System/Library/Fonts/Supplemental/Arial Bold.ttf")
-    return ImageFont.truetype(fb, px), False
+    first = ("/System/Library/Fonts/Supplemental/Arial Black.ttf" if heavy
+             else None)
+    return fallback_font(True, px, first), False
 
 
 def wrap(draw, text, font, max_w):

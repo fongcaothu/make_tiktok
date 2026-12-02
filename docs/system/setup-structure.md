@@ -2,6 +2,9 @@
 
 ## Chạy
 
+Máy mới (Linux, WSL2, macOS): `./setup.sh` cài uv, Python 3.14, yt-dlp, VieNeu
++ model; `./run.sh` chạy server ở 8799. Hướng dẫn cho người dùng: `README.md`.
+
 ```bash
 python3 files/web/webui.py --port 8799        # cổng 8765 đã bị app khác chiếm
 python3 files/engine/make_tiktok.py "<folder>" --plan "<plan.json>" --out "<thư mục xuất>"
@@ -45,6 +48,11 @@ Tuỳ chọn — thiếu thì UI khoá nút kèm lý do, không văng lỗi:
 | khoá AI | **AI viết lại** | `ai.ready` |
 | Google Custom Search | popup tìm source chỉ ra link bài | `search.engine` |
 | font / `hook-bg.png` / `nguon-bg.png` trong `templates/<bộ>/` | sai nhận diện | `nguon.missing` |
+
+Trên Linux/WSL: cache ở `$XDG_CACHE_HOME/make_tiktok` (macOS
+`~/Library/Caches/make_tiktok`, hàm `cache_root()`); font dự phòng
+`fallback_font()` thử Arial macOS → DejaVu/Liberation → Arial Windows →
+Montserrat của dự án. Tách nền, OCR logo (Swift/Vision) và CapCut chỉ có trên Mac.
 
 Dự án tự chứa trừ mạng; mạng chỉ cần khi tải từ link, nhập bài, AI. Đọc giọng
 hoàn toàn offline.

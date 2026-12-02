@@ -59,15 +59,42 @@ def gradient(w, h):
     return im.resize((w, h))
 
 
+# Font du phong khi thieu font mau. macOS giu nguyen Arial nhu cu (ban render
+# cu khong doi); Linux/WSL va Windows khong co /System/Library nen thu tiep
+# DejaVu/Liberation, Arial cua Windows, roi Montserrat di kem du an.
+FALLBACK_FONTS = {
+    True: ("/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+           "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+           "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+           "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+           "C:/Windows/Fonts/arialbd.ttf"),
+    False: ("/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "C:/Windows/Fonts/arial.ttf"),
+}
+
+
+def fallback_font(heavy, px, first=None):
+    """Font he thong dau tien co that; khong co thi Montserrat cua du an."""
+    from PIL import ImageFont
+    cands = ([first] if first else []) + list(FALLBACK_FONTS[bool(heavy)])
+    bundled = ROOT / "templates"
+    cands += sorted(str(p) for p in bundled.glob("*/fonts/Montserrat*.ttf"))
+    for c in cands:
+        if c and Path(c).is_file():
+            return ImageFont.truetype(c, px)
+    return ImageFont.load_default(px)
+
+
 def font(name, size):
     """Font cua bo; thieu thi lay font he thong gan nhat."""
     from PIL import ImageFont
     for c in (OUT / "fonts" / f"{name}.ttf", OUT / "fonts" / f"{name}.otf"):
         if c.is_file():
             return ImageFont.truetype(str(c), size)
-    fb = ("/System/Library/Fonts/Supplemental/Arial Bold.ttf"
-          if "Bold" in name else "/System/Library/Fonts/Supplemental/Arial.ttf")
-    return ImageFont.truetype(fb, size)
+    return fallback_font("Bold" in name, size)
 
 
 def make_logo(d=464):

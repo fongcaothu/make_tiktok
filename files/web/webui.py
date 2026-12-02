@@ -231,7 +231,15 @@ COMPETITOR_TRANSCRIBE_AI = {}
 # Cau hinh rieng cua duong nhap bai Facebook. `cookies` CHI den tu co
 # --facebook-cookies; khong bao gio doc kho cookie cua trinh duyet.
 FB = {"cookies": None}
-FB_CACHE = HOME / "Library" / "Caches" / "make_tiktok" / "facebook"
+def cache_root():
+    """~/Library/Caches/make_tiktok tren macOS; Linux/WSL theo XDG."""
+    if sys.platform == "darwin":
+        return HOME / "Library" / "Caches" / "make_tiktok"
+    return Path(os.environ.get("XDG_CACHE_HOME") or HOME / ".cache") / "make_tiktok"
+
+
+CACHE_ROOT = cache_root()
+FB_CACHE = CACHE_ROOT / "facebook"
 PUBLISHER = None       # khoi tao trong main, sau khi biet REPO_ROOT
 
 # VieNeu duoc cai tach biet ngay trong folder du an. Khong import package nay
@@ -248,7 +256,7 @@ VIENEU_RUNNER = FILES_DIR / "engine" / "vieneu_tts.py"
 VIENEU_VOICES = (VIENEU_ROOT / "src" / "src" / "vieneu" / "assets"
                   / "voices_v3_turbo.json")
 VIENEU_HF = VIENEU_ROOT / "huggingface"
-TTS_PREVIEW_ROOT = HOME / "Library" / "Caches" / "make_tiktok" / "tts-preview"
+TTS_PREVIEW_ROOT = CACHE_ROOT / "tts-preview"
 
 
 # ----------------------------------------------------------------- make_tiktok
@@ -769,7 +777,7 @@ TRANS_LBL = {
 # cai loi ma no sinh ra de chua. Sprite thi chay bang `animation: steps()` cua
 # CSS: chi la mot anh tinh bi dich nen khong con phu thuoc vao chinh sach
 # animation anh cua trinh duyet, va con dung/chay/doi nhip duoc tu CSS.
-XFADE_PREV_DIR = HOME / "Library" / "Caches" / "make_tiktok" / "xfade"
+XFADE_PREV_DIR = CACHE_ROOT / "xfade"
 PREV_W, PREV_H = 63, 112   # mot khung trong sprite — 9:16, khop ty le khung that
 PREV_N = 14                # so khung. PHAI trung `--n` cua .txsp ben CSS
 PREV_HOLD = 0.22           # giay dung yen o moi dau, de vong lap doc duoc
@@ -1097,7 +1105,7 @@ def broll_durs(folder, rels):
 # cutout.swift, khac han .vieneu-v3-turbo/ (thu tai ve). Ten mang theo co +
 # mtime cua ma nguon nen sua cutout.swift la lan chay sau tu bien dich lai.
 CUTOUT_SWIFT = FILES_DIR / "engine" / "cutout.swift"
-CUTOUT_BINDIR = HOME / "Library" / "Caches" / "make_tiktok" / "bin"
+CUTOUT_BINDIR = CACHE_ROOT / "bin"
 CUTOUT_LOCK = threading.Lock()
 CUTOUT_SUF = "-tachnen"      # duoi cua ban da tach nen, xem cutout_broll()
 

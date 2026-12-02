@@ -35,7 +35,9 @@ import unicodedata
 from pathlib import Path
 
 SWIFT_SRC = Path(__file__).resolve().parent / "logo_ocr.swift"
-BINDIR = Path.home() / "Library" / "Caches" / "make_tiktok" / "bin"
+BINDIR = (Path.home() / "Library" / "Caches" if sys.platform == "darwin"
+         else Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+         ) / "make_tiktok" / "bin"
 _LOCK = threading.Lock()
 
 # Ngưỡng điểm. Với ảnh lỗi thực tế: "VIETNAM/BUSINESS INSIDER/MẠNG XÃ HỘI"

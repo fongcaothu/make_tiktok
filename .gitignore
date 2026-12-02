@@ -43,3 +43,6 @@ _qa_tmp/
 backup-audioref/
 dieucay-tv/
 .env.telegram.bak-*
+
+# Giọng clone riêng — chỉ gửi khi chủ giọng đồng ý (setup.sh tự gộp nếu có)
+voices/custom_voices.json

@@ -49,7 +49,9 @@ BATCH = 6
 # 2 ảnh. Cho rộng tay để lô 6 ảnh trên mạng chậm không bị cắt oan.
 TIMEOUT = 240
 
-CACHE = Path.home() / "Library" / "Caches" / "make_tiktok" / "imgrel"
+CACHE = (Path.home() / "Library" / "Caches" if sys.platform == "darwin"
+         else Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+         ) / "make_tiktok" / "imgrel"
 _LOCK = threading.Lock()
 _HAVE = None
 
