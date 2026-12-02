@@ -33,10 +33,6 @@ meme sound/
 outtro-/
 *.mp3
 
-# Remotion engine: phu thuoc npm va thu muc tam cua tung lan render
-remotion-v2/node_modules/
-remotion-v2/public/.engine-assets/
-remotion-v2/runtime/
 
 .competitor-cache/
 

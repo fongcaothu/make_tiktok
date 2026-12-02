@@ -74,11 +74,12 @@ class CompetitorFlowTest(unittest.TestCase):
                 self.assertEqual("noi dung", webui.gemini_transcribe(audio))
             self.assertIs(call.call_args.kwargs["config"], transcribe)
 
-    def test_all_link_flows_use_nam_thanh_profile(self):
-        self.assertEqual("vieneu:Nam Thanh", webui.LINK_TTS_PROFILE)
+    def test_all_link_flows_use_main_voice_profile(self):
+        self.assertEqual("vieneu:Giọng nữ thánh thót", webui.LINK_TTS_PROFILE)
         app_js = (Path(__file__).resolve().parents[1] / "web" / "static" / "app.js")
         text = app_js.read_text("utf-8")
-        self.assertIn("voiceSel('vieneu:Nam Thanh')", text)
+        self.assertIn("const MAIN_VOICE = 'vieneu:Giọng nữ thánh thót';", text)
+        self.assertIn("voiceSel(MAIN_VOICE)", text)
         self.assertIn('id="awprof" style="width:100%" disabled', text)
         self.assertNotIn("voiceSel('vieneu:Mai Anh')", text)
 

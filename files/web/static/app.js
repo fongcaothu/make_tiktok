@@ -192,9 +192,6 @@ const PAN_V = ['pan_ud', 'pan_du'];
 // theo. Chi khi nguoi dung tu cat/keo nhac moi thoi tu dong (MUAUTO = false).
 let MUAUTO = true;
 let PLAN = null, MENUS = {}, ALLM = [], VIDS = {}, ZOOM = {};
-// Container Remotion chi ton tai sau khi nguoi dung khoi tao track. REM=null
-// nghia la khong duoc goi Node/Remotion o bat ky duong nao cua workspace.
-let REM = null, REM_BUSY = false;
 // Do dai cua b-roll la VIDEO, khoa la duong dan tuong doi (_broll/x.mp4).
 // Co trong day = phai ve bang the <video>, khong phai <img>.
 let BVIDS = {};
@@ -245,7 +242,7 @@ catch (_) { FOLDED = new Set(); }
 // isPhone() phai trung dung moc 700px cua khoi @media, khong thi bo cuc mot
 // dang ma trang thai thu gon mot neo.
 const isPhone = () => matchMedia('(max-width:700px)').matches;
-const MFOLD = new Set(['hook', 'text', 'remotion', 'broll', 'bg', 'audio']);
+const MFOLD = new Set(['hook', 'text', 'broll', 'bg']);
 const foldSet = () => isPhone() ? MFOLD : FOLDED;
 
 // ================================================== mat / khoa cua tung layer
@@ -263,7 +260,7 @@ const layLock = k => !!(LAYS[k] && LAYS[k].lock);
 // Layer cua mot loai clip. Giong va nhac chung mot track Audio.
 const KIND_LAY = {scene: 'src', broll: 'broll', text: 'text',
                   voice: 'audio', music: 'audio', hook: 'hook',
-                  nguon: 'hook', bg: 'bg', remotion: 'remotion'};
+                  nguon: 'hook', bg: 'bg'};
 const kindLock = k => layLock(KIND_LAY[k] || k);
 const kindOff  = k => layOff(KIND_LAY[k] || k);
 
@@ -272,7 +269,7 @@ const kindOff  = k => layOff(KIND_LAY[k] || k);
 // viec nguoi dung muon lam khi dung mot clip chi co chu tren nen den, va tat
 // tam thoi de nhin ro layer khac la thao tac hang ngay. Ca hai deu co duong
 // render tuong ung: 'src' -> plan rong, 'bg' -> --no-bg (ve lai vien blur).
-const CAN_HIDE = new Set(['hook', 'text', 'remotion', 'broll', 'audio', 'src', 'bg']);
+const CAN_HIDE = new Set(['hook', 'text', 'broll', 'audio', 'src', 'bg']);
 
 function setLay(k, key, on) {
   const o = LAYS[k] = LAYS[k] || {};
@@ -303,7 +300,7 @@ function toggleLay(e, k, key) {
 function applyLayerFolds() {
   document.querySelectorAll('.trk[data-t]').forEach(t => {
     const k = t.dataset.t;
-    const folded = foldSet().has(k);
+    const folded = foldSet().has(k) || (AUTO_FOLD_EMPTY && emptyTimelineLayer(k) && !EXPANDED_EMPTY.has(k));
     t.classList.toggle('compact', folded);
     t.classList.toggle('layoff', layOff(k));
     t.classList.toggle('laylock', layLock(k));
@@ -334,6 +331,10 @@ function applyLayerFolds() {
 }
 function toggleLayer(e, kind) {
   e.preventDefault(); e.stopPropagation();
+  if (AUTO_FOLD_EMPTY && emptyTimelineLayer(kind)) {
+    if (EXPANDED_EMPTY.has(kind)) EXPANDED_EMPTY.delete(kind); else EXPANDED_EMPTY.add(kind);
+    applyLayerFolds(); drawAll(); return;
+  }
   const S = foldSet();
   const folding = !S.has(kind);
   folding ? S.add(kind) : S.delete(kind);
@@ -361,7 +362,6 @@ function toggleLayer(e, kind) {
   }
   applyLayerFolds();
   if (kind === 'text' || kind === 'broll') drawOvTrack(kind);
-  if (kind === 'remotion') drawRemotionTrack();
   if (kind === 'audio') { drawVoiceTrack(); drawMusicTrack(); }
   redrawSelection();
 }
@@ -369,10 +369,6 @@ const scenesTotal = () => PLAN && PLAN.length ? PLAN.reduce((s, x) => s + x.dur,
 // Do dai video = layer DAI NHAT (hook / nguon / giong), tru khi tu dat tong.
 const clipEnd = c => (c.at || 0) + (c.dur || 0);
 const trackEnd = arr => arr.reduce((m, c) => Math.max(m, clipEnd(c)), 0);
-const remotionFps = () => Math.max(1, +(REM && REM.fps) || 30);
-const remotionArr = () => (REM && Array.isArray(REM.layers)) ? REM.layers : [];
-// Do dai layer = clip cuoi ket thuc o dau — dung ham chung voi b-roll/the chu.
-const remotionTotal = () => trackEnd(remotionArr());
 const audioList = kind => (curInfo && (kind === 'voice' ? curInfo.voices : curInfo.musics)) || [];
 function audioMeta(kind, c) {
   const all = audioList(kind);
@@ -494,9 +490,8 @@ function animOf(name) {               // -> {fade, v:[vx,vy], k, ease}
           ease: OV_EASE[fx.e || 'cubic']};
 }
 
-// Remotion di chung duong voi b-roll va the chu o MOI cho keo/chon/can le.
-const OV_KINDS = new Set(['broll', 'text', 'remotion']);
-const ovArr = k => k === 'text' ? TX : k === 'remotion' ? remotionArr() : BR;
+const OV_KINDS = new Set(['broll', 'text']);
+const ovArr = k => k === 'text' ? TX : BR;
 const animDur = c => Math.max(0.05, Math.min(c.adur == null ? 0.5 : c.adur,
                                              (c.dur || 0) / 2));
 
@@ -677,10 +672,9 @@ function textWrapW(c) {
 
 const autoTotal = () => Math.max(hookReady() ? clipEnd(HK) : 0, scenesTotal(),
                                  trackEnd(VO), trackEnd(MU),
-                                 trackEnd(BR), trackEnd(TX), remotionTotal());
+                                 trackEnd(BR), trackEnd(TX));
 const hasAnyLayer = () => !!(hookReady() || (PLAN && PLAN.length)
   || VO.length || MU.length || BR.length || TX.length
-  || (REM && REM.layers && REM.layers.length)
   || (curInfo && curInfo.bgimg) || NGTEXT.trim());
 // Nen / vach nguon khong co do dai rieng. Neu day la noi dung duy nhat, dung
 // 5 giay de van co mot timeline/render hop le. Project hoan toan rong van bi
@@ -849,8 +843,7 @@ const PROJECT_VIEW = new Map();
 
 function viewArr(kind) {
   return kind === 'scene' ? PLAN : kind === 'broll' ? BR : kind === 'text' ? TX
-       : kind === 'voice' ? VO : kind === 'music' ? MU
-       : kind === 'remotion' ? remotionArr() : null;
+       : kind === 'voice' ? VO : kind === 'music' ? MU : null;
 }
 
 function rememberProjectView() {
@@ -892,12 +885,44 @@ function restoreProjectView(path) {
 }
 
 function setAutomationLock(lock) {
-  AUTLOCK = !!(lock && lock.locked);
+  SERVER_LOCK_STATE = lock;
+  SERVER_AUTLOCK = !!(lock && lock.locked);
+  AUTLOCK = SERVER_AUTLOCK || TIMELINE_PLAYING;
   document.body.classList.toggle('automation-locked', AUTLOCK);
   if (AUTLOCK) {
     clearTimeout(saveTimer); savePend = false;
   }
-  paintAutomationMarker(AUTLOCK ? lock : null);
+  // Bo tim chay 4 luong song song nen NHIEU o sang cung luc — lease mang
+  // danh sach, khong phai mot chi so.
+  if (!TIMELINE_PLAYING) AUT_SCENES = AUTLOCK && lock && Array.isArray(lock.scenes) ? lock.scenes : [];
+  if (!TIMELINE_PLAYING) AUT_ASSETS = AUTLOCK && lock && Array.isArray(lock.assets) ? lock.assets : [];
+  paintAutomationWork();
+  if (!TIMELINE_PLAYING) paintAutomationMarker(AUTLOCK ? lock : null);
+}
+
+// O nao dang duoc may xu ly, va file source nao dang duoc ghep vao chung.
+// Server bao qua lease (`/api/project-events` -> lock.scenes / lock.assets).
+let AUT_SCENES = [], AUT_ASSETS = [];
+
+function paintAutomationWork() {
+  // Chi doi CLASS, khong ve lai gi: ham nay chay moi 0,5 giay theo nhip SSE,
+  // ve lai track o nhip do la vut ca cuon/chon cua nguoi dung.
+  const trk = document.getElementById('t-src');
+  if (trk) {
+    trk.querySelectorAll('.blk.working').forEach(el => el.classList.remove('working'));
+    AUT_SCENES.forEach(i => {
+      const el = trk.querySelector('.blk[data-i="' + i + '"]');
+      if (el) { el.classList.add('working'); const label=el.querySelector('.needlbl'); if (label) label.textContent='Đang chọn source'; }
+    });
+  }
+  document.querySelectorAll('.srcrow.working')
+    .forEach(el => el.classList.remove('working'));
+  if (AUT_ASSETS.length) {
+    // Ten file co dau nhay/ngoac -> khong nhet thang vao selector duoc.
+    document.querySelectorAll('.srcrow').forEach(el => {
+      if (AUT_ASSETS.includes(el.dataset.n)) el.classList.add('working');
+    });
+  }
 }
 
 function automationTarget(area) {
@@ -943,6 +968,7 @@ addEventListener('resize', () => paintAutomationMarker(), {passive: true});
 addEventListener('scroll', () => paintAutomationMarker(), {passive: true, capture: true});
 
 function stopProjectEvents() {
+  cancelTimelinePresentation();
   clearTimeout(PROJECT_EVENT_TIMER); PROJECT_EVENT_TIMER = null;
   if (PROJECT_EVENTS) PROJECT_EVENTS.close();
   PROJECT_EVENTS = null; PROJECT_EVENT_REV = null; PROJECT_EVENT_BUSY = false;
@@ -950,16 +976,19 @@ function stopProjectEvents() {
 }
 
 async function reloadAutomationRevision(path) {
-  if (PROJECT_EVENT_BUSY || path !== cur) return;
+  if (PROJECT_EVENT_BUSY || path !== cur || TIMELINE_PLAYING) return;
   PROJECT_EVENT_BUSY = true;
   try {
     rememberProjectView();
-    curInfo = await api('/api/folder?path=' + encodeURIComponent(path));
+    const zoom = PXS, scroll = {left:$('tracks').scrollLeft, top:$('tracks').scrollTop};
+    const info = await api('/api/folder?path=' + encodeURIComponent(path));
     if (path !== cur) return;
+    curInfo = info;
     await loadPlan(false, false);
     if (path !== cur) return;
     restoreProjectView(path);
-    drawAll(); tickPlayhead(); histReset();
+    if (!ZFIT) PXS=zoom;
+    drawAll(); $('tracks').scrollLeft=scroll.left; $('tracks').scrollTop=scroll.top; tickPlayhead(); histReset();
   } catch (e) {
     console.warn('realtime timeline:', e);
   } finally { PROJECT_EVENT_BUSY = false; }
@@ -973,6 +1002,7 @@ function startProjectEvents(path) {
     if (path !== cur || es !== PROJECT_EVENTS) return;
     let d; try { d = JSON.parse(e.data); } catch (_) { return; }
     const wasLocked = AUTLOCK;
+    receiveTimelineEvents(d.timeline, path, !!d.lock?.locked || wasLocked, PROJECT_EVENT_REV === null);
     setAutomationLock(d.lock);
     if (PROJECT_EVENT_REV === null) { PROJECT_EVENT_REV = d.revision; return; }
     if (d.revision !== PROJECT_EVENT_REV) {
@@ -997,7 +1027,7 @@ function clearWorkspace(note='Chọn một project chấm xanh để mở Bàn d
   cur = null; curInfo = null; PLAN = null;
   MENUS = {}; ALLM = []; VIDS = {}; ZOOM = {}; BVIDS = {};
   HTEXT = ''; HTPL = ''; NGTEXT = '';
-  HK = {at: 0, in: 0, dur: 5}; VO = []; MU = []; BR = []; TX = []; REM = null;
+  HK = {at: 0, in: 0, dur: 5}; VO = []; MU = []; BR = []; TX = [];
   MUAUTO = true; VTOTAL = 0; MTOTAL = 0; PXS = 0; ZFIT = true;
   SEL = 0; SELI = 0; SELKIND = 'scene'; MULTI = [];
   SRCSIG = null;                 // project khac -> bang source phai ve lai
@@ -1135,7 +1165,8 @@ async function select(path) {
   if (nav !== NAVSEQ) return;
   await ensureBrandPngs();
   if (nav !== NAVSEQ) return;
-  restoreProjectView(path);
+  const restoredView = restoreProjectView(path);
+  if (isPhone() && !restoredView) { ZFIT=false; syncLabW(); PXS=zoomMax(); }
   await reattachJob();   // folder nay con job chay do (tai lai trang) thi bat lai
   if (nav !== NAVSEQ) return;
   drawAll();
@@ -1200,7 +1231,7 @@ async function refreshProject() {
                  dur: vd ? Math.round(vd * 100) / 100 : 4,
                  motion: vd ? 'still' : ((MENUS[n] || ['still'])[0])});
     }
-    PLAN.forEach(s => { s.dur = capDur(s, s.dur); });
+    PLAN.forEach(s => { s.dur = capDur(s, s.dur, false); });
 
     MULTI = []; SELKIND = 'scene';
     SEL = Math.min(SEL, Math.max(0, (PLAN || []).length - 1));
@@ -1228,12 +1259,12 @@ async function loadPlan(reset, keepHook, nav=0) {
     const folder = cur;
     const d = await api('/api/plan?path=' + encodeURIComponent(folder)
                         + (reset ? '&reset=1' : ''));
-    if (nav && nav !== NAVSEQ) return false;
+    if (folder !== cur || (nav && nav !== NAVSEQ)) return false;
     PLAN = Array.isArray(d.scenes) ? d.scenes : []; MENUS = d.menus; ALLM = d.all;
     VIDS = d.vids || {}; ZOOM = d.zoom || {}; BVIDS = d.bvids || {};
     VTOTAL = d.voice_total || 0; PXS = 0;
     // Plan cu (luu hoi chua chan) co the co canh video dai hon ca file
-    PLAN.forEach(s => { s.dur = capDur(s, s.dur); });
+    PLAN.forEach(s => { s.dur = capDur(s, s.dur, false); });
     MTOTAL = Math.max(0, ...(curInfo.musics || []).map(x => x.dur || 0)); WKEY = Date.now();
     if (!reset && !keepHook) {
       HTEXT = (d.hook || {}).text || ''; HTPL = (d.hook || {}).template || '';
@@ -1275,7 +1306,6 @@ async function loadPlan(reset, keepHook, nav=0) {
     // Hai layer phu: khong co file nguon nen khong clampClip, chi sap theo
     // thoi gian de clipBounds() hieu dung "clip truoc / clip sau".
     BR = asArr(d.broll); TX = asArr(d.text);
-    REM = d.remotion && typeof d.remotion === 'object' ? d.remotion : null;
     // laneFix chu khong chi sort: plan cu deu lan 0, va plan lam hoi con cho
     // chong lan co the co hai clip de len nhau — day cai sau xuong lan duoi
     // ngay luc nap, de moi thu tren timeline dung luat "mot lan khong chong".
@@ -1303,9 +1333,10 @@ function drawAll() {
   if (ZFIT || !PXS) fitZoom();
   syncMedia();
   drawRuler();
-  drawHookTrack(); drawOvTrack('text'); drawRemotionTrack(); drawOvTrack('broll');
+  drawHookTrack(); drawOvTrack('text'); drawOvTrack('broll');
   drawBgTrack(); drawSrcTrack(); drawVoiceTrack(); drawMusicTrack();
   drawSourceBox();
+  timelineContext();
   // Cum mắt / khoá / thu gọn do applyLayerFolds() do ruot. Thieu dong nay thi
   // lan MO FOLDER dau tien cot nhan khong co nut nao ca — chung chi hien ra sau
   // lan redrawTracks() dau tien (tuc sau khi nguoi dung sua mot thu gi do).
@@ -1439,7 +1470,7 @@ function clipBounds(arr, k) {
 // TRONG MOT LAN thi van khong duoc chong nhau: nhin ra ngay clip nao dai bao
 // nhieu, va thu tu de len nhau con ro rang. Muon hai clip cung hien mot luc thi
 // tach chung ra hai lan — do moi la cho de lam viec do.
-const LANE_H = {broll: 40, text: 36, remotion: 34, voice: 44, music: 32};
+const LANE_H = {broll: 40, text: 36, voice: 44, music: 32};
 const laneOf = c => Math.max(0, Math.round(c.lane || 0));
 const laneCount = arr => arr.reduce((m, c) => Math.max(m, laneOf(c) + 1), 1);
 const laneKind = arr => arr === BR ? 'broll' : arr === TX ? 'text'
@@ -1858,122 +1889,6 @@ function drawOvTrack(kind) {
   if (isTx) drawHintGhosts();
 }
 
-// ======================================================== layer Remotion
-// Mot container tuy chon trong timeline V1, ve bang Remotion roi ghep vao nhu
-// mot lop phu co alpha. Clip cua no dung DUNG bo truong cua b-roll va the chu —
-// at/dur (giay), lane, x/y/scale/round (% khung), anim_in/adur — nen no dung
-// chung gan het duong code cua hai layer kia: drawClips, clipDrag, lan, khung
-// chon tren khung xem thu, keo/phong, can le. Khac duy nhat la THU VIEN HIEU
-// UNG: 14 preset cua Remotion, khong phai 18 hieu ung cua V1.
-//
-// Node chi duoc danh thuc trong initRemotion(); mo app hay mo project thuong
-// khong goi route do.
-const REM_TYPE_LABEL = {image: 'Ảnh', video: 'Video', text: 'Chữ',
-                        element: 'Element'};
-// Danh sach preset KHONG chep tay o day: /api/init day thang REMOTION_MOTIONS
-// cua server sang (server lai la ban sao cua union MotionName ben types.ts).
-// Gia tri duoi chi la luoi chan cho lan ve dau tien, truoc khi /api/init ve.
-let REM_MOTIONS = ['none', 'fade'];
-let REM_MOTION_LBL = {none: 'Không', fade: 'Mờ dần vào'};
-let REM_ELEMENTS = [];                 // thu vien element, nap tu /api/init
-
-const remEl = slug => REM_ELEMENTS.find(x => x.slug === slug) || null;
-
-async function initRemotion(after=null) {
-  if (REM_BUSY) return;
-  if (REM) { if (after) after(); return; }
-  REM_BUSY = true;
-  drawRemotionTrack();
-  try {
-    const d = await api('/api/remotion-init', {method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({folder: cur, total: Math.max(planTotal(), 5)})});
-    REM = d.remotion;
-    redraw();
-    toast('Remotion đã sẵn sàng — chỉ project này mới bật engine');
-    if (after) after();
-  } catch (e) {
-    toast(e.message);
-  } finally {
-    REM_BUSY = false;
-    drawRemotionTrack();
-  }
-}
-
-// Bam nhan track = THEM clip, dung nep cua moi layer khac (Chu -> them the chu,
-// B-roll -> chon anh). Lan dau bam thi phai danh thuc engine truoc.
-function remotionLayerClick() {
-  if (layLock('remotion')) { toast('Layer Remotion đang khoá'); return; }
-  if (!REM) { initRemotion(() => openElementLib()); return; }
-  openElementLib();
-}
-
-// Mot clip moi luon dat NGAY TAI thanh trang va tim lan con trong — y het
-// freeSlot() cua b-roll / the chu.
-function remotionClip(type, extra={}) {
-  const dur = extra.dur || 3;
-  const slot = freeSlotAt(remotionArr(), dur, PVT);
-  return Object.assign({
-    id: `${type}-${remotionArr().length + 1}`,
-    type, at: slot.at, dur, lane: slot.lane,
-    x: 50, y: 50, scale: 60, round: 0,
-    anim_in: 'fade', adur: 0.5,
-  }, type === 'text' ? {text: 'REMOTION', color: '#ffffff', fontSize: 90,
-                        fontWeight: 700, textAlign: 'center'}
-   : type === 'element' ? {}
-   : {src: '', fit: 'contain'}, extra);
-}
-
-function addRemotionClip(c) {
-  if (layLock('remotion')) { toast('Layer Remotion đang khoá'); return; }
-  if (!REM) { initRemotion(() => addRemotionClip(c)); return; }
-  REM.layers.push(c);
-  ovSort('remotion');
-  MULTI = []; SELKIND = 'remotion'; SELI = remotionArr().indexOf(c);
-  setTime(c.at + c.dur / 2);
-  redraw();
-}
-
-function drawRemotionTrack() {
-  const b = $('t-remotion'); if (!b) return;
-  const arr = remotionArr();
-  const n = arr.length ? laneCount(arr) : 1;
-  const compact = b.closest('.trk').classList.contains('compact');
-  const h = compact ? 18 / n : LANE_H.remotion;
-  b.style.width = trackW() + 'px';
-  b.style.height = (compact ? 18 : n * h) + 'px';
-  b.innerHTML = '';
-  if (!REM || !arr.length) {
-    b.innerHTML = `<button class="addbtn" ${REM_BUSY ? 'disabled' : ''} id="remInit">${
-      ic('plus')}${ic('layers')} ${REM_BUSY ? 'Đang gọi Remotion…'
-        : REM ? 'Thêm clip Remotion' : 'Khởi tạo Remotion'}</button>`;
-    $('nrem').textContent = REM_BUSY ? 'đang mở' : REM ? '' : 'chưa khởi tạo';
-    if ($('remInit')) $('remInit').onclick = () => remotionLayerClick();
-    return;
-  }
-  drawClips(b, arr, 'remblk', c => {
-    const el = c.type === 'element' ? remEl(c.el) : null;
-    const thumb = c.type === 'element' && el && el.poster
-      ? `<img src="${esc(el.poster)}" draggable="false">`
-      : c.type === 'image' || c.type === 'video'
-        ? (c.src ? `<img src="${fileURL(cur + '/' + c.src)}" draggable="false">` : '')
-        : '';
-    const name = c.type === 'element' ? (el ? el.title : c.el)
-      : c.type === 'text' ? (String(c.text || '').split('\n')[0] || 'chữ')
-      : (c.src ? base(c.src) : 'chưa chọn source');
-    return `${thumb}<span>${esc(name)} · ${c.dur.toFixed(1)}s</span>`;
-  }, 'remotion', 0, null, h);
-  // Vet sang dau clip cho biet clip co hieu ung vao — cung dau hieu voi b-roll.
-  b.querySelectorAll('[data-k]').forEach(el => {
-    const c = arr[+el.dataset.k];
-    el.classList.toggle('ain', (c.anim_in || 'none') !== 'none');
-    el.classList.add(`rt-${c.type}`);
-  });
-  for (let i = 1; i < n; i++)
-    b.insertAdjacentHTML('beforeend', `<div class="lanesep" style="top:${i * h}px"></div>`);
-  $('nrem').textContent = arr.length + ' clip' + (n > 1 ? ' · ' + n + ' lớp' : '');
-}
-
 function drawBgTrack() {
   const b = $('t-bg');
   b.style.width = trackW() + 'px';
@@ -2085,24 +2000,26 @@ function drawSrcTrack() {
   PLAN.forEach((s, i) => {
     const left = acc * PXS, w = s.dur * PXS, vd = VIDS[s.src];
     const onSel = (SELKIND === 'scene' && i === SEL) || inMulti('scene', s);
-    if (s.need) {
+    if (s.need || !s.src) {
       // Bam vao la mo popup di tim anh — day la duong vao duy nhat, nen chinh
       // o phai noi ra dieu do chu khong chi doi mau.
-      html += `<div class="blk need ${onSel ? 'on' : ''}" data-i="${i}"
+      html += `<div class="blk need ${onSel ? 'on' : ''}${w < 90 ? ' narrow' : ''}" data-i="${i}"
         style="left:${left}px;width:${w}px"
         title="Cảnh ${i + 1} chưa có ảnh/video — bấm để tìm thêm source">
-        <b>${i + 1}</b><span class="needlbl">${ic('warn')} cần thêm source</span>
+        <b>${i + 1}</b><span class="needlbl">${AUTLOCK ? 'Chờ phân tích' : 'Thiếu source'}</span>
+        <span class="scene-claim">${esc(sceneClaim(s, i))}</span>
         <i>${s.dur.toFixed(1)}s</i>
         <button class="blkdel" data-del="${i}" title="Bỏ ô này">✕</button></div>`;
       if (i) html += srcGrip(i, left);
       acc += s.dur;
       return;
     }
-    html += `<div class="blk ${onSel ? 'on' : ''}" data-i="${i}"
+    html += `<div class="blk ${onSel ? 'on' : ''}${w < 90 ? ' narrow' : ''}" data-i="${i}"
       style="left:${left}px;width:${w}px${vd ? '' : `;background-image:url('${srcURL(s.src)}')`}"
-      title="${esc(base(s.src))} — kéo để đổi chỗ, kéo vạch hai bên để đổi độ dài, nháy đúp để chia tại con trỏ">
-      ${vd ? `<video src="${srcURL(s.src)}#t=${(s.in || 0).toFixed(2)}"
-                     preload="metadata" muted></video>` : ''}
+      title="Cảnh ${i + 1}: ${esc(sceneClaim(s, i) || base(s.src))} · ${esc(sceneStatus(s, i).label)}">
+      ${vd ? filmstripHTML(s, w) : ''}
+      <span class="scene-status ${sceneStatus(s, i).kind}">${esc(sceneStatus(s, i).label)}</span>
+      <span class="scene-claim">${esc(sceneClaim(s, i))}</span>
       <b>${i + 1}</b><i>${s.dur.toFixed(1)}s${vd ? ' · ' + (s.in || 0).toFixed(1) : ''}</i>
       <button class="blkdel" data-del="${i}" title="Bỏ cảnh này">✕</button></div>`;
     if (i) html += srcGrip(i, left);
@@ -2126,6 +2043,7 @@ function drawSrcTrack() {
   // giong het cach them clip cua Chu / B-roll / Giong / Nhac.
   b.innerHTML = html;
   b.style.width = Math.max(trackW(), (acc + Math.max(0, gap)) * PXS) + 'px';
+  paintAutomationWork();          // innerHTML vua xoa het class danh dau
   b.querySelectorAll('[data-i]').forEach(el => {
     const i = +el.dataset.i;
     el.onmousedown = e => sceneDrag(e, i);
@@ -2209,7 +2127,7 @@ function drawSourceBox(force) {
   // nen hai project khac nhau ma trung danh sach ten (rat de xay ra: cung mot
   // bai bao nhap hai lan) van phai ve lai, khong thi tung tam <img> tro sang
   // folder cu.
-  const sig = cur + '\n' + names.map((n, i) => n + ':' + used[i]).join('|');
+  const sig = cur + '\n' + SOURCE_FILTER + SOURCE_QUERY + SELECTED_SOURCE + AUT_ASSETS.join('|') + JSON.stringify(curInfo.source_meta || {}) + names.map((n, i) => n + ':' + used[i]).join('|');
   if (!force && sig === SRCSIG) return;
   SRCSIG = sig;
   $('srccount').textContent = names.length ? names.length + ' FILE' : '';
@@ -2224,16 +2142,21 @@ function drawSourceBox(force) {
     return;
   }
   box.innerHTML = names.map((n, i) => {
+    const meta = curInfo.source_meta?.[n] || {};
+    if (!AUT_ASSETS.includes(n) && ((SOURCE_FILTER === 'unused' && used[i]) ||
+        (SOURCE_FILTER === 'article' && meta.origin !== 'article') ||
+        (SOURCE_FILTER === 'external' && meta.origin !== 'external') ||
+        (SOURCE_QUERY && !(n + ' ' + (meta.caption || '')).toLocaleLowerCase().includes(SOURCE_QUERY)))) return '';
     const vid = !!VIDS[n], u = used[i], k = srcIcon(n);
     // Ten file khong con hien ra nhung van phai doc duoc: `title` la cho duy
     // nhat con lai de biet o vuong nay la file nao.
     const tip = `${n} · ${SRC_KIND_LBL[k]} · ${u ? u + ' cảnh' : 'chưa dùng'}`
-              + ' — bấm để nối thành cảnh cuối timeline,'
+              + ' — bấm để xem trước và chọn thao tác,'
               + ' kéo thả lên một clip để thay nguồn của clip đó';
     // draggable="false" cho chinh tam thumbnail: anh/video la thu keo duoc san
     // cua trinh duyet, de nguyen thi cu keo bat lay tam anh (keo ra mot URL
     // anh) thay vi bat lay o vuong, va dataTransfer khong mang ten file.
-    return `<div class="srcrow${u ? '' : ' unused'}" data-n="${esc(n)}"
+    return `<div class="srcrow${u ? '' : ' unused'}${SELECTED_SOURCE === n ? ' selected' : ''}" role="button" tabindex="0" aria-label="${esc(n)}" data-n="${esc(n)}"
         draggable="true" title="${esc(tip)}">
       ${vid ? `<video class="srcthumb" src="${srcURL(n)}#t=0.1" muted playsinline
                       preload="metadata" draggable="false"></video>`
@@ -2244,7 +2167,9 @@ function drawSourceBox(force) {
       <button class="srcdel" title="Bỏ file này khỏi project"
               aria-label="Bỏ ${esc(n)} khỏi project">${ic('trash', 'sm')}</button>
     </div>`;
-  }).join('');
+  }).join('') || '<div class="srcempty">Không có source phù hợp bộ lọc.</div>';
+  drawSourceSelection();
+  paintAutomationWork();          // innerHTML vua xoa het class danh dau
 }
 
 async function delSource(name) {
@@ -2326,11 +2251,8 @@ function initSourceBox() {
     if (!row || !cur) return;
     const n = row.dataset.n;
     if (e.target.closest('.srcdel')) { await delSource(n); return; }
-    if (layLock('src')) { toast('Layer Cảnh chính đang khoá'); return; }
-    // Bam vao dong = noi file do thanh mot canh moi. File van o nguyen trong
-    // folder, nen dung mot file lam hai canh la chuyen binh thuong.
-    await appendSrc([n]);
-    toast('Đã nối “' + n + '” vào cuối timeline');
+    SELECTED_SOURCE = n;
+    drawSourceBox(true);
   });
 
   // Keo mot o ra timeline. Uy quyen tu #srclist chu khong gan thang vao tung
@@ -2519,7 +2441,8 @@ function swapScene(i, name) {
   const wasVid = !!VIDS[s.src];
   s.src = name;
   s.in = 0;                       // file khac -> diem cat cu khong con nghia gi
-  delete s.need;                  // o "can them source" gio da co anh
+  delete s.need;
+  s.visual_quality = "MANUAL"; delete s.match_score; delete s.filled; delete s.strict_visual;
   // Chuyen dong: video thi luon 'still' (no tu co chuyen dong roi), anh thi giu
   // nguyen kieu nguoi dung da chon — tru khi canh nay von la video, luc do
   // 'still' khong phai lua chon cua ai ca ma la he qua cua viec no la video.
@@ -2736,6 +2659,12 @@ function drawVoiceTrack() {
     },
     'voice', c => audioLen('voice', c), openVoice, h);
   drawLaneSeps(b, n, h);
+  const segments = curInfo?.voice_timeline?.segments || [];
+  for (const c of VO) for (const seg of segments) {
+    if (seg.at <= (c.in || 0) || seg.at >= (c.in || 0) + c.dur) continue;
+    const t = c.at + seg.at - (c.in || 0);
+    b.insertAdjacentHTML('beforeend', `<i class="voice-boundary" style="left:${t * PXS}px;top:${(c.lane || 0) * h}px;height:${h}px" title="${esc(seg.said || seg.text || 'Ranh giới câu')}"></i>`);
+  }
 }
 
 function audioLaneH(kind) {
@@ -2896,7 +2825,7 @@ function redrawTracks() {
   syncLabW();                    // truoc fitZoom: viewW() phu thuoc vao no
   if (ZFIT) fitZoom();
   drawRuler(); drawSrcTrack(); drawBgTrack(); drawHookTrack();
-  drawOvTrack('text'); drawRemotionTrack(); drawOvTrack('broll');
+  drawOvTrack('text'); drawOvTrack('broll');
   drawVoiceTrack(); drawMusicTrack();
   drawSourceBox();               // tu bo qua khi danh sach chua doi
   applyLayerFolds();
@@ -2917,7 +2846,6 @@ function showTotal() {
       : trackEnd(VO) > 0 && near(trackEnd(VO)) ? 'theo giọng'
       : scenesTotal() > 0 && near(scenesTotal()) ? 'theo cảnh chính'
       : trackEnd(TX) > 0 && near(trackEnd(TX)) ? 'theo chữ'
-      : remotionTotal() > 0 && near(remotionTotal()) ? 'theo remotion'
       : trackEnd(BR) > 0 && near(trackEnd(BR)) ? 'theo b-roll'
       : hookReady() && near(clipEnd(HK)) ? 'theo hook'
       : curInfo && curInfo.bgimg ? 'theo nền'
@@ -2992,7 +2920,7 @@ const grp = lab => `<div class="fgrouphd">${esc(lab)}</div>`;
 // tren Preview), tinh do lech can thiet, roi cong do lech vao NEO x/y. Lam qua
 // do lech nen dung cho ca ba loai clip du moi loai neo mot kieu — the chu neo
 // theo tam o wrap, b-roll neo theo tam anh, canh neo theo tam hop sau crop.
-const ALIGNABLE = new Set(['scene', 'broll', 'text', 'remotion']);
+const ALIGNABLE = new Set(['scene', 'broll', 'text']);
 
 // Hop cua mot clip, tinh bang % cua khung Preview: {l, t, w, h}.
 // null = chua do duoc (anh chua tai xong) — bo qua clip do thay vi doan bua
@@ -3345,114 +3273,9 @@ function drawOvInspector(kind, box) {
 // hai tab Thuoc tinh / Chuyen canh.
 
 
-// Bang Thuoc tinh cua clip Remotion dung DUNG bo cuc cua b-roll: nhom Co ban
-// (Cỡ - Bo góc - phan rieng theo loai) roi nhom Chuyen dong (Hieu ung vao -
-// Thoi luong). Khac duy nhat: danh sach hieu ung la 14 preset cua Remotion.
-// Khong con o toa do, z-index, opacity, rotate, ID hay "motion frames" — cho
-// dat keo tren khung xem thu, thoi gian keo tren timeline, thu tu chong lop la
-// thu tu lan nhu moi layer khac.
-function drawRemotionInspector(box) {
-  const c = remotionArr()[SELI];
-  if (!c) { box.innerHTML = ''; $('sceneacts').innerHTML = ''; alignBar(); return; }
-  const meta = c.type === 'element' ? remEl(c.el) : null;
-  // Preset dang dung ma khong con trong danh sach (plan cu, hoac server ha bot)
-  // van phai hien ra, khong thi o chon lang le doi hieu ung cua clip.
-  const names = REM_MOTIONS.includes(c.anim_in || 'none')
-    ? REM_MOTIONS : [...REM_MOTIONS, c.anim_in];
-  const animOpts = names.map(x =>
-    `<option value="${esc(x)}" ${x === (c.anim_in || 'none') ? 'selected' : ''}>${
-      esc(REM_MOTION_LBL[x] || x)}</option>`).join('');
-
-  let specific = '';
-  if (c.type === 'text') {
-    specific = `<div class="f-wide">
-        <textarea id="remText" placeholder="Nội dung…"
-          aria-label="Nội dung clip Remotion">${esc(c.text || '')}</textarea></div>
-      ${numCtl('type', 'Cỡ chữ', 'remSize', c.fontSize == null ? 90 : c.fontSize,
-               {step: 2, min: 10, max: 400, unit: 'px'})}
-      <div class="fgrp" title="Màu chữ"><span class="fglab">${ic('color')}</span>
-        ${colorField('remColor', String(c.color || '#ffffff').slice(0, 7), false)}</div>`;
-  } else if (c.type === 'element') {
-    specific = `<div class="f-wide fnote">${esc(meta ? meta.title : c.el)}${
-      meta ? ` · ${esc(meta.category)}` : ' · không còn trong thư viện'}</div>
-      <button class="sm wide btnic" id="remSwap"
-        title="Đổi sang element khác">${ic('layers')} Đổi element…</button>`;
-  } else {
-    specific = `<div class="f-wide remsrc"><label>Nguồn</label><div><input id="remSrc"
-        value="${esc(c.src || '')}" placeholder="chọn ảnh / video">
-        <button class="sm" id="remPick" title="Chọn file">${ic('folder')}</button></div></div>
-      <div class="f-wide">${selCtl('crop', 'Cách lấp khung', 'remFit',
-        ['contain', 'cover', 'fill'].map(x =>
-          `<option value="${x}" ${x === (c.fit || 'contain') ? 'selected' : ''}>${
-            {contain: 'vừa khung', cover: 'lấp đầy', fill: 'kéo cho vừa'}[x]}</option>`)
-        .join(''))}</div>`;
-  }
-
-  box.innerHTML = `<div class="insp compact brinsp reminsp">
-    ${grp('Cơ bản')}
-    ${numCtl('scale', 'Cỡ — % bề ngang khung', 'remS', c.scale,
-             {step: 5, min: 5, max: 200, unit: '%'})}
-    ${numCtl('radius', 'Bo góc', 'remRad', c.round == null ? 0 : c.round,
-             {step: 5, min: 0, max: 50, unit: '%'})}
-    ${specific}
-    ${grp('Chuyển động')}
-    <div class="f-wide">${selCtl('fxin', 'Hiệu ứng vào — thư viện Remotion',
-                                 'remAnim', animOpts)}</div>
-    ${numCtl('clock', 'Thời lượng hiệu ứng vào', 'remAd',
-             (c.adur == null ? 0.5 : c.adur).toFixed(2),
-             {step: 0.1, min: 0.05, max: 5, unit: 's'})}
-  </div>`;
-
-  const upd = () => {
-    c.scale = Math.max(5, Math.min(200, parseFloat($('remS').value) || c.scale));
-    c.round = Math.max(0, Math.min(50, parseFloat($('remRad').value) || 0));
-    c.anim_in = $('remAnim').value;
-    c.adur = Math.max(0.05, Math.min(5, parseFloat($('remAd').value) || 0.5));
-    if (c.type === 'text') {
-      c.text = $('remText').value;
-      c.fontSize = Math.max(10, parseFloat($('remSize').value) || 90);
-    } else if (c.type === 'image' || c.type === 'video') {
-      c.src = $('remSrc').value.trim();
-      c.fit = $('remFit').value;
-    }
-    redraw();
-  };
-  ['remS', 'remRad', 'remAnim', 'remAd'].forEach(id => { if ($(id)) $(id).onchange = upd; });
-  ['remText', 'remSize', 'remSrc', 'remFit'].forEach(id => { if ($(id)) $(id).onchange = upd; });
-  // Doi mau KHONG di qua upd(): upd goi redraw() -> dung lai ca hang property
-  // -> popover chon mau bi vut giua chung. Cung bay da ghi o layer Chu.
-  if ($('remColor')) bindColor('remColor', () => {
-    c.color = $('remColor').value;
-    ovSig = ''; redrawKeepInsp();
-  });
-  if ($('remSwap')) $('remSwap').onclick = () => openElementLib(c);
-  if ($('remPick')) $('remPick').onclick = () => {
-    openBrowser({title: `Chọn ${REM_TYPE_LABEL[c.type]} cho clip Remotion`,
-      kinds: c.type === 'image' ? 'img' : 'vid', multi: false,
-      start: lastBrowse || cur, onPick: ps => {
-        const q = ps[0] || '';
-        c.src = q.startsWith(cur + '/') ? q.slice(cur.length + 1) : q;
-        closeModal(); redraw();
-      }});
-  };
-  // Cung bo nut voi b-roll va the chu: cat tai thanh trang, nhan doi, chep
-  // thuoc tinh. Xoa van chi nam o dau X tren chinh clip.
-  $('sceneacts').innerHTML =
-    `${cutBtns('ov')}
-     <button class="sm" id="remDup" title="Nhân đôi clip này"
-             aria-label="Nhân đôi clip này">${ic('dup')}</button>
-     ${propBtns('remotion')}`;
-  bindCut('ov');
-  $('remDup').onclick = () => dupOv('remotion');
-  bindProps();
-  alignBar();
-}
-
 function drawInspector() {
   const box = $('insp');
-  if (SELKIND === 'remotion' && REM) {
-    drawRemotionInspector(box); return;
-  }
+  if (SELKIND === 'none') { box.innerHTML = '<div class="scene-context"><p>Chọn một cảnh để xem lời đọc, nguồn và thuộc tính.</p></div>'; $('sceneacts').innerHTML=''; return; }
   if (SELKIND === 'hook' && hookReady()) {   // dang chon lop hook
     const tpl = HOOK.templates.map(t =>
       `<option value="${esc(t.id)}" ${t.id === HTPL ? 'selected' : ''}>${
@@ -3564,7 +3387,7 @@ function drawInspector() {
     alignBar();
     return;
   }
-  const i = Math.min(SEL, PLAN.length - 1), s = PLAN[i], vd = VIDS[s.src];
+  const i = Math.max(0, Math.min(SEL, PLAN.length - 1)), s = PLAN[i], vd = VIDS[s.src];
   const menu = MENUS[s.src] || ALLM;
   // Nhan hien ra la tieng Viet (motionLbl), gia tri gui di van la khoa cua
   // engine. Dau ⚠ gio chi con nghia CHAT LUONG — "kieu nay phai phong anh nay
@@ -3582,6 +3405,7 @@ function drawInspector() {
   const sceneAnim = animOptions;
   // Bo cuc PHAI trung voi bang cua B-roll / The chu — xem chu thich o grp().
   box.innerHTML = `<div class="insp compact sceneinsp">
+    ${sceneContextHTML(s, i)}
     ${grp('Cơ bản')}
     ${numCtl('scale', 'Cỡ cảnh — % so với khung', 'ispsc',
              s.scale == null ? 100 : s.scale, {step: 5, min: 5, max: 400, unit: '%'})}
@@ -3693,7 +3517,6 @@ function redrawSelection() {
   });
   mark('#t-br [data-k]', 'broll', BR, 'k');
   mark('#t-txt [data-k]', 'text', TX, 'k');
-  mark('#t-remotion [data-k]', 'remotion', remotionArr(), 'k');
   mark('#t-voice [data-k]', 'voice', VO, 'k');
   mark('#t-music [data-k]', 'music', MU, 'k');
   mark('#t-hook [data-k]', 'hook', [HK], 'k');
@@ -3720,6 +3543,7 @@ function redrawSelection() {
       && (i === SEL || i - 1 === SEL));
   });
   drawInspector();
+  if (SELECTED_SOURCE) drawSourceSelection();
   paintStage(PVT);
 }
 
@@ -3740,11 +3564,10 @@ function planDoc() {
             : null,
           nguon: NGTEXT.trim() ? {text: NGTEXT.trim(), bo: NGBO} : null,
           clips: {voice: VO, music: MU, broll: BR, text: TX}};
-  if (REM) doc.remotion = REM;
   return doc;
 }
 
-function canSave() { return !!cur && Array.isArray(PLAN); }
+function canSave() { return !!cur && Array.isArray(PLAN) && !TIMELINE_PLAYING; }
 
 function savePlanSoon() {
   if (!canSave() || AUTLOCK) return;
@@ -3787,7 +3610,7 @@ const MAXUNDO = 80;
 function tlState() {
   return {plan: PLAN, broll: BR, text: TX, voice: VO, music: MU, hook: HK,
           htext: HTEXT, htpl: HTPL, ngtext: NGTEXT, ngbo: NGBO,
-          muauto: MUAUTO, voicedb: VOICEDB, remotion: REM};
+          muauto: MUAUTO, voicedb: VOICEDB};
 }
 const snap = () => JSON.stringify(tlState());
 
@@ -3824,7 +3647,6 @@ function undo() {
   PLAN = d.plan; BR = d.broll; TX = d.text; VO = d.voice; MU = d.music;
   HK = d.hook; HTEXT = d.htext; HTPL = d.htpl;
   NGTEXT = d.ngtext || ''; NGBO = d.ngbo || NGBO;
-  REM = d.remotion || null;
   MUAUTO = d.muauto;
   VOICEDB = Number.isFinite(+d.voicedb) ? +d.voicedb : 0;
   // Cho chon khong nam trong ban chup nen co the tro ra ngoai mang vua thu lai
@@ -3860,8 +3682,11 @@ const maxDur = s => {
   return vd ? Math.max(MIN_SEG, Math.round((vd - (s.in || 0)) * 100) / 100)
             : Infinity;
 };
-const capDur = (s, v) =>
-  Math.round(Math.min(Math.max(MIN_SEG, v), maxDur(s)) * 100) / 100;
+function capDur(s, v, snap = true) {
+  const dur = Math.min(Math.max(MIN_SEG, v), maxDur(s));
+  // Loading must retain voice timestamps; only manual edits snap to 10 ms.
+  return snap ? Math.round(dur * 100) / 100 : dur;
+}
 
 function setDur(i, v) {
   const s = PLAN[i];
@@ -3886,10 +3711,9 @@ function sceneUnder(t) {
 let MULTI = [];                     // [{k, c}]
 
 const KIND_TRK = {src: 'scene', broll: 'broll', text: 'text',
-                  remotion: 'remotion', voice: 'voice', music: 'music'};
+                  voice: 'voice', music: 'music'};
 
 const arrOf = k => k === 'scene' ? PLAN : k === 'broll' ? BR : k === 'text' ? TX
-                 : k === 'remotion' ? remotionArr()
                  : k === 'voice' ? VO : k === 'music' ? MU : null;
 
 const selIdx = k => k === 'scene' ? SEL : SELI;
@@ -4400,10 +4224,9 @@ function trSetDur(i, v) {
 }
 
 // ------------------------------------------------- tab Thuoc tinh / Chuyen canh
-// Ba tab: Thuoc tinh · Chuyen canh (dang an theo TRTAB) · Element.
+// Hai tab: Thuoc tinh · Chuyen canh (dang an theo TRTAB).
 const DECK_TABS = [['prop', 'tabProp', 'paneProp'],
-                   ['trans', 'tabTrans', 'paneTrans'],
-                   ['el', 'tabEl', 'paneEl']];
+                   ['trans', 'tabTrans', 'paneTrans']];
 
 function deckTab(which) {
   if (which === 'trans' && !TRTAB) which = 'prop';
@@ -4413,126 +4236,9 @@ function deckTab(which) {
     $(tab).setAttribute('aria-selected', String(on));
     $(pane).classList.toggle('off', !on);
   }
-  if (which === 'el') drawElementPane();
   // Co cho CSS: o dien thoai, dang mo tab nay thi moi vach cua track Canh
   // chinh deu bam duoc, khong chi vach cua canh dang chon.
   document.body.classList.toggle('txtab', which === 'trans');
-}
-
-// ---------------------------------------------------------- thu vien element
-let ELDRAG = null, ELQ = '';
-
-function drawElementPane() {
-  const head = $('elhead'), list = $('ellist');
-  if (!head || !list) return;
-  const q = ELQ.trim().toLowerCase();
-  const hit = REM_ELEMENTS.filter(e => !q
-    || (e.title + ' ' + e.category + ' ' + e.slug).toLowerCase().includes(q));
-  $('elcount').textContent = REM_ELEMENTS.length || '';
-  // Ba nut nay la duong DUY NHAT tao clip Remotion loai anh / video / chu —
-  // thu vien ben duoi chi tao clip `element`. Bo chung di thi ba loai kia con
-  // trong schema ma khong co cach nao tao ra.
-  const blanks = `<div class="elblanks">${
-    [['image', 'img'], ['video', 'vid'], ['text', 'txt']].map(([t, icon]) =>
-      `<button class="sm btnic" data-newrem="${t}"
-               title="Thêm clip ${REM_TYPE_LABEL[t]} vào layer Remotion">${
-        ic(icon)} ${REM_TYPE_LABEL[t]}</button>`).join('')}</div>`;
-  head.innerHTML = (REM_ELEMENTS.length
-    ? `<input id="elq" class="txq" placeholder="Tìm element…" value="${esc(ELQ)}"
-              aria-label="Tìm element">
-       <div class="fnote">Kéo một ô xuống track Remotion, hoặc bấm để thêm tại thanh trắng.</div>`
-    : `<div class="fnote">Chưa có element nào. Chạy <code>npm run elements:sync</code>
-         trong <code>remotion-v2/</code> để tải thư viện về.</div>`) + blanks;
-  head.querySelectorAll('[data-newrem]').forEach(b => {
-    b.onclick = () => addRemotionClip(remotionClip(b.dataset.newrem));
-  });
-  if ($('elq')) {
-    $('elq').oninput = () => { ELQ = $('elq').value; drawElementPane(); };
-    $('elq').onkeydown = e => e.stopPropagation();
-  }
-  // Nhom theo danh muc, giu dung thu tu cua thu vien.
-  const groups = [];
-  for (const e of hit) {
-    const g = groups.find(x => x.name === e.category);
-    (g || groups[groups.push({name: e.category, items: []}) - 1]).items.push(e);
-  }
-  list.innerHTML = groups.map(g =>
-    `<div class="txgrp">${esc(g.name)}</div>
-     <div class="elgrid">${g.items.map(e =>
-      `<button class="eltile" draggable="true" data-el="${esc(e.slug)}"
-               title="${esc(e.title)} — ${esc(e.slug)}">
-         ${e.poster ? `<img src="${esc(e.poster)}" draggable="false" alt="">` : ''}
-         <span>${esc(e.title)}</span></button>`).join('')}</div>`).join('')
-    || (REM_ELEMENTS.length ? '<div class="fnote">Không có element nào khớp.</div>' : '');
-
-  list.querySelectorAll('[data-el]').forEach(el => {
-    const slug = el.dataset.el;
-    // Bam = them tai thanh trang. Day cung la duong duy nhat tren dien thoai —
-    // cham mot ngon khong sinh ra keo tha HTML5, dung bai hoc cua Chuyen canh.
-    el.onclick = () => addElementClip(slug);
-    el.ondragstart = e => {
-      ELDRAG = slug;
-      document.body.classList.add('eldrag');
-      try {
-        e.dataTransfer.effectAllowed = 'copy';
-        e.dataTransfer.setData('text/x-remotion-element', slug);
-      } catch (_) {}
-    };
-    el.ondragend = () => elDragEnd();
-  });
-}
-
-function elDragEnd() {
-  ELDRAG = null;
-  document.body.classList.remove('eldrag');
-  document.querySelectorAll('.trk.rem.eldrop').forEach(x => x.classList.remove('eldrop'));
-  dragTag(null);
-}
-
-// Do dai mac dinh cua clip = dung do dai tac gia element khai, chu khong phai
-// mot con so tron: nhieu element ke mot cau chuyen co mo dau va ket, cat ngan
-// la mat doan ket.
-const elemDur = meta => meta && meta.durationInFrames && meta.fps
-  ? Math.round(meta.durationInFrames / meta.fps * 10) / 10 : 3;
-
-function addElementClip(slug, at=null, lane=null) {
-  const meta = remEl(slug);
-  if (!meta) { toast('Không còn element này trong thư viện'); return; }
-  const extra = {el: slug, dur: elemDur(meta)};
-  if (at != null) extra.at = Math.max(0, Math.round(at * 100) / 100);
-  if (lane != null) extra.lane = Math.max(0, lane);
-  addRemotionClip(remotionClip('element', extra));
-}
-
-function elDragOver(e) {
-  const trk = trkAt(e.clientX, e.clientY);
-  const ok = trk && trk.classList.contains('rem') && !trk.classList.contains('laylock');
-  document.querySelectorAll('.trk.rem.eldrop').forEach(x => x.classList.remove('eldrop'));
-  if (ok) trk.classList.add('eldrop');
-  const meta = remEl(ELDRAG);
-  dragTag(ok ? `${meta ? meta.title : ELDRAG} · ${elemDur(meta).toFixed(1)}s`
-             : 'Thả vào track Remotion', ok ? 'layers' : 'lock');
-  // dragover khong bao gio ban mousemove nen the nhan phai tu di theo.
-  const dt = $('dragtag');
-  dt.style.left = (e.clientX + 14) + 'px';
-  dt.style.top = (e.clientY + 16) + 'px';
-}
-
-function elDoDrop(e) {
-  const slug = ELDRAG, trk = trkAt(e.clientX, e.clientY);
-  elDragEnd();
-  if (!slug) return;
-  if (!trk || !trk.classList.contains('rem')) {
-    toast('Element chỉ thả được vào track Remotion'); return;
-  }
-  if (layLock('remotion')) { toast('Layer Remotion đang khoá'); return; }
-  const body = trk.querySelector('.body');
-  const r = body.getBoundingClientRect();
-  const at = Math.max(0, (e.clientX - r.left + body.parentElement.scrollLeft * 0) / PXS);
-  const n = Math.max(1, laneCount(remotionArr()));
-  const laneH = r.height / n;
-  const lane = Math.max(0, Math.min(n, Math.floor((e.clientY - r.top) / Math.max(1, laneH))));
-  addElementClip(slug, at, lane);
 }
 
 function drawTransPane() {
@@ -5548,9 +5254,13 @@ function openHook() {
 // giu lai de them engine thu hai sau nay khong phai dung toi cho nao khac.
 const visibleVoiceProfiles = () => TTS.profiles;
 
+// Giong chinh cua he thong — cung tri voi LINK_TTS_PROFILE trong webui.py.
+const MAIN_VOICE = 'vieneu:Giọng nữ thánh thót';
+
 function voiceSel(want) {
   const ok = visibleVoiceProfiles().filter(p => p.ok);
-  return (ok.some(p => p.id === want) ? want : (ok[0] || {}).id) || '';
+  const pick = id => ok.some(p => p.id === id) ? id : '';
+  return pick(want) || pick(MAIN_VOICE) || (ok[0] || {}).id || '';
 }
 
 function voiceOptions(sel) {
@@ -7578,10 +7288,10 @@ function openArticle(pre, pendName) {
     $('aok').style.display = '';
     const ttsOK = !!(TTS && TTS.ready);
     const aiOK = !!(AI && AI.ready);
-    // Moi noi dung tao tu link dung cung giọng nam Thanh; toc do/volume cua
+    // Moi noi dung tao tu link dung cung giọng chinh; toc do/volume cua
     // luong Nhap bai van giu rieng nhu truoc.
     // voiceSel tu roi ve mot profile dung duoc neu bo voice nay tam thoi thieu.
-    const articleProfile = voiceSel('vieneu:Nam Thanh');
+    const articleProfile = voiceSel(MAIN_VOICE);
     const vopts = !ttsOK ? '' : voiceOptions(articleProfile);
     const canReplace = ttsOK && pend === null && !!cur;
     $('aform').innerHTML =
@@ -8868,147 +8578,6 @@ let PVW = 300, PVH = 533, ovSig = '';
 // the khong co _clip, duyet trung phai la vang ngay giua luc ve.
 let ovEls = [];
 
-// Preview Remotion dung DOM/CSS cuc bo, khong khoi dong Node va khong render
-// truoc mot file video. Node chi van duoc goi o route khoi tao va luc Tao clip;
-// khung xem thu doc thang manifest REM dang co trong workspace.
-let remPreviewEls = [], remPreviewSig = '', remPreviewHost = null;
-
-function remPreviewURL(src) {
-  const p = String(src || '').trim();
-  if (!p) return '';
-  return fileURL(p.startsWith('/') ? p : cur + '/' + p);
-}
-
-// Frame trong clip tai giay t, hoac null neu t nam ngoai clip. Clip dung
-// at/dur giay nhu moi layer khac; frame chi la don vi ben trong Remotion.
-function remClipFrame(c, t) {
-  const at = +c.at || 0, dur = Math.max(0.05, +c.dur || 0);
-  if (t < at || t >= at + dur) return null;
-  return Math.floor((t - at) * remotionFps());
-}
-
-// Bang duong cong spring cua Remotion, LAY TU CHINH `spring()` cua no chu
-// khong tinh tay: 193 mau tren u = frame/span, u chay 0 -> 1.5 (u >= 1.5 thi
-// spring da dung han o 1). Chi so la `damping`, dung dung bon gia tri ma
-// motion.ts dang dung. Sinh o fps 30; measureSpring() lam tron do dai tu nhien
-// ve so frame nen o fps khac duong cong lech vai phan nghin — khung xem thu
-// chi de nhin, ban render moi la chuan.
-const REM_SPRING = {
-  9: [0,0.00427,0.01658,0.03618,0.06231,0.09422,0.13118,0.16503,0.21738,0.26526,0.31544,0.36734,0.42036,0.47397,0.52434,0.58102,0.63357,0.68495,0.73483,0.78291,0.82893,0.87266,0.91393,0.95258,0.98851,1.02163,1.05188,1.07925,1.10373,1.12537,1.14419,1.16028,1.17372,1.1846,1.19305,1.19919,1.20316,1.20509,1.20514,1.20387,1.2002,1.19552,1.18957,1.18251,1.17448,1.16563,1.15671,1.14603,1.13554,1.12476,1.1138,1.10277,1.09177,1.08088,1.07019,1.05978,1.04971,1.04003,1.0308,1.02205,1.01383,1.00616,0.99905,0.99253,0.9866,0.98126,0.97651,0.97235,0.96875,0.96571,0.9632,0.96152,0.9597,0.95866,0.95804,0.95783,0.958,0.9585,0.95925,0.9604,0.96174,0.96328,0.96502,0.9669,0.96892,0.97103,0.97321,0.97545,0.97771,0.97997,0.98222,0.98444,0.98661,0.98872,0.99075,0.99269,0.99454,0.99629,0.99792,0.99944,1.00085,1.00213,1.00329,1.00416,1.00524,1.00604,1.00673,1.0073,1.00776,1.00813,1.00838,1.00856,1.00865,1.00865,1.00858,1.00845,1.00826,1.00801,1.00771,1.00737,1.007,1.0066,1.00618,1.00574,1.00528,1.00482,1.00436,1.00389,1.00343,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
-  11: [0,0.00259,0.01007,0.02203,0.03806,0.05777,0.08078,0.1067,0.13519,0.15888,0.1985,0.23268,0.26815,0.30462,0.34183,0.37953,0.4175,0.45551,0.49036,0.53091,0.56795,0.60434,0.63994,0.67464,0.70833,0.74091,0.7723,0.80243,0.83125,0.85872,0.88478,0.90943,0.93264,0.9544,0.97472,0.9936,1.01106,1.02712,1.0418,1.05514,1.06716,1.07563,1.08745,1.0958,1.10301,1.10915,1.11425,1.11838,1.12158,1.12392,1.12535,1.12621,1.12627,1.12568,1.1245,1.12277,1.12054,1.11788,1.11481,1.1114,1.10768,1.1037,1.09949,1.0951,1.09057,1.08592,1.08119,1.07641,1.07161,1.06681,1.06204,1.05732,1.05267,1.04912,1.04366,1.03933,1.03513,1.03108,1.02718,1.02344,1.01987,1.01647,1.0135,1.01021,1.00736,1.00468,1.00219,0.99988,0.99775,0.99579,0.99401,0.99239,0.99094,0.98964,0.9885,0.98751,0.98665,0.98593,0.98534,0.98487,0.98451,0.98425,0.9841,0.98404,0.98407,0.98415,0.98436,0.9846,0.9849,0.98526,0.98567,0.98612,0.9866,0.98712,0.98761,0.98822,0.9888,0.98939,0.98999,0.9906,0.9912,0.99181,0.99241,0.993,0.99358,0.99415,0.99471,0.99525,0.99578,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
-  12: [0,0.00258,0.01002,0.02188,0.03772,0.05712,0.0797,0.10508,0.13288,0.15594,0.1944,0.22749,0.26174,0.29687,0.33264,0.36881,0.40516,0.44149,0.47474,0.51338,0.54862,0.58321,0.61701,0.64994,0.68189,0.71278,0.74254,0.77112,0.79847,0.82456,0.84935,0.87283,0.89499,0.91583,0.93535,0.95356,0.97049,0.98615,1.00056,1.01377,1.0258,1.03436,1.04648,1.05521,1.06293,1.06969,1.07552,1.08048,1.08462,1.08797,1.09042,1.09255,1.09386,1.09459,1.09478,1.09446,1.09369,1.09251,1.09096,1.08908,1.08689,1.08445,1.08179,1.07893,1.07591,1.07276,1.0695,1.06616,1.06276,1.05933,1.05588,1.05244,1.04902,1.04639,1.04231,1.03904,1.03584,1.03274,1.02972,1.02681,1.024,1.02131,1.01894,1.01628,1.01395,1.01174,1.00966,1.0077,1.00587,1.00416,1.00258,1.00111,0.99976,0.99852,0.9974,0.99638,0.99547,0.99466,0.99394,0.99331,0.99277,0.99231,0.99193,0.99162,0.99138,0.99124,0.99109,0.99103,0.99102,0.99105,0.99113,0.99125,0.9914,0.99159,0.99178,0.99203,0.99229,0.99256,0.99285,0.99315,0.99346,0.99378,0.9941,0.99442,0.99475,0.99508,0.9954,0.99572,0.99604,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
-  14: [0,0.00146,0.00568,0.01246,0.02158,0.03284,0.04605,0.06104,0.07763,0.09565,0.11494,0.13536,0.15031,0.17901,0.20199,0.22557,0.24964,0.27409,0.29382,0.32377,0.34882,0.37389,0.39892,0.42384,0.44594,0.47307,0.49728,0.52116,0.54465,0.56772,0.59008,0.61246,0.63407,0.65515,0.67566,0.69559,0.71493,0.73367,0.75179,0.76929,0.78616,0.80241,0.81803,0.83302,0.84738,0.86113,0.87426,0.88679,0.89872,0.91006,0.92083,0.93102,0.94067,0.94978,0.95836,0.96642,0.97399,0.98108,0.9877,0.99386,0.99959,1.0049,1.0098,1.01431,1.01845,1.02223,1.02567,1.02745,1.03158,1.03408,1.0363,1.03825,1.03995,1.04093,1.04264,1.04366,1.04447,1.0451,1.04555,1.04578,1.04597,1.04597,1.04583,1.04557,1.04519,1.0448,1.04415,1.04349,1.04276,1.04196,1.0411,1.04024,1.03922,1.03821,1.03717,1.0361,1.035,1.03388,1.03275,1.0316,1.03045,1.0293,1.02815,1.027,1.02586,1.02473,1.02361,1.0225,1.02141,1.02034,1.0193,1.01827,1.01726,1.01628,1.01533,1.0144,1.0135,1.01262,1.01178,1.01096,1.01017,1.00941,1.00868,1.00798,1.00731,1.00666,1.00605,1.00546,1.0049,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
-};
-const REM_SPRING_STEP = 128;         // = SPAN luc sinh bang: u = i / 128
-
-function remSpring(damping, u) {
-  const tab = REM_SPRING[damping];
-  if (!tab) return Math.max(0, Math.min(1, u));
-  const i = u * REM_SPRING_STEP;
-  if (i >= tab.length - 1) return 1;
-  if (i <= 0) return tab[0];
-  const k = Math.floor(i);
-  return tab[k] + (tab[k + 1] - tab[k]) * (i - k);
-}
-
-// Ban sao cua motionStyle() trong remotion-v2/src/motion.ts. HAI BEN PHAI KHOP:
-// ben kia quyet dinh video xuat ra, ben nay quyet dinh khung xem thu. Sua mot
-// preset thi sua ca hai, roi chay `npm test` trong remotion-v2 — bai kiem
-// preview-parity boc thang ham nay ra khoi app.js va so tung frame.
-// Cung chu ky voi motionStyle(motion, frame, durationInFrames, motionFrames)
-// ben motion.ts de bai kiem parity goi duoc ca hai voi y het doi so.
-function remMotionAt(motion, frame, durationInFrames, motionFrames) {
-  const dur = Math.max(1, Math.round(+durationInFrames || 1));
-  const span = Math.max(1, Math.min(Math.round(+motionFrames || 15), dur));
-  const raw = Math.max(0, Math.min(1, frame / span));
-  const p = 1 - Math.pow(1 - raw, 3);       // Easing.out(Easing.cubic)
-  const fade = Math.max(0, Math.min(1, frame / (span * 0.6)));
-  const rest = 1 - p;
-  const u = frame / span;
-  const S = 80, B = 140;                    // = SLIDE / BOUNCE ben motion.ts
-  // makeTransform() cua @remotion/animation-utils in scale ra HAI doi so
-  // (`scale(1.2, 1.2)`). Hai ben in giong het nhau thi bai kiem parity so
-  // duoc thang chuoi, khong phai chuan hoa truoc — bot mot cho de sai.
-  const sc = v => `scale(${v}, ${v})`;
-  switch (motion || 'none') {
-    case 'fade':        return {opacity: p, transform: ''};
-    case 'slide-up':    return {opacity: p, transform: `translateY(${rest * S}px)`};
-    case 'slide-down':  return {opacity: p, transform: `translateY(${-rest * S}px)`};
-    case 'slide-left':  return {opacity: p, transform: `translateX(${rest * S}px)`};
-    case 'slide-right': return {opacity: p, transform: `translateX(${-rest * S}px)`};
-    case 'zoom-in':     return {opacity: p, transform: sc(.85 + p * .15)};
-    case 'zoom-out':    return {opacity: p, transform: sc(1.15 - p * .15)};
-    case 'pop':
-      return {opacity: fade, transform: sc(.6 + remSpring(9, u) * .4)};
-    case 'bounce-up':
-      return {opacity: fade, transform: `translateY(${(1 - remSpring(11, u)) * B}px)`};
-    case 'rotate-in': {
-      const s = remSpring(12, u);
-      return {opacity: fade,
-              transform: `rotate(${(1 - s) * -14}deg) ` + sc(.9 + s * .1)};
-    }
-    case 'flip-x':
-      return {opacity: fade,
-              transform: `perspective(1200px) rotateX(${(1 - remSpring(14, u)) * 90}deg)`};
-    case 'flip-y':
-      return {opacity: fade,
-              transform: `perspective(1200px) rotateY(${(1 - remSpring(14, u)) * 90}deg)`};
-    case 'blur-in':
-      return {opacity: p, transform: sc(1.04 - p * .04),
-              filter: `blur(${(rest * 18).toFixed(2)}px)`};
-    default:            return {opacity: 1, transform: ''};
-  }
-}
-
-function stopRemotionPreview() {
-  for (const el of remPreviewEls) {
-    const m = el._media;
-    if (m && m.tagName === 'VIDEO' && !m.paused) m.pause();
-  }
-}
-
-function buildRemotionEls(host) {
-  if (!host) return;
-  const sig = cur + '|' + JSON.stringify(REM || null);
-  if (host === remPreviewHost && host.isConnected && sig === remPreviewSig) return;
-  stopRemotionPreview();
-  remPreviewHost = host; remPreviewSig = sig;
-  host.innerHTML = ''; remPreviewEls = [];
-  for (const c of remotionArr()) {
-    const el = document.createElement('div');
-    el.className = `rempvitem rempv-${c.type}`;
-    el._clip = c;
-    // Ban dung khong chay duoc React, nen element hien bang ANH XEM TRUOC cua
-    // chinh no. Cho dat, co, nhip, hieu ung thi van tinh that — chi phan ruot
-    // cua element la mot khung dung yen.
-    if (c.type === 'element') {
-      const meta = remEl(c.el);
-      const media = document.createElement('img');
-      media.className = 'rempvmedia';
-      media.draggable = false;
-      if (meta && meta.poster) media.src = meta.poster;
-      el._media = media; el.appendChild(media);
-    } else if (c.type === 'text') {
-      el.textContent = String(c.text || '');
-    } else if (c.type === 'image' || c.type === 'video') {
-      const media = document.createElement(c.type === 'video' ? 'video' : 'img');
-      media.className = 'rempvmedia'; media._rem = true;
-      const url = remPreviewURL(c.src);
-      if (url) media.src = url;
-      if (c.type === 'video') {
-        media.playsInline = true; media.preload = 'auto'; media.muted = false;
-      }
-      el._media = media; el.appendChild(media);
-    }
-    // Giong the b-roll: chi the DANG CHON moi nhan chuot, nen no khong cuop
-    // cu bam cua lop phu khac. Class 'sel' do paintOvEdit dat.
-    el.onmousedown = ev => { if (el.classList.contains('sel')) ovDrag(ev, 'move'); };
-    const loaded = () => { el._bb = undefined; paintOvEdit(); };
-    if (el._media) el._media.onload = loaded;
-    host.appendChild(el); remPreviewEls.push(el);
-  }
-}
-
 function ovKinds() {                  // b-roll ve truoc, chu de len tren
   return [['broll', BR], ['text', TX]];
 }
@@ -9045,17 +8614,8 @@ function buildOverlayEls() {
   const sig = items.map(x => x.kind + '|' + x.url + '|'
     + [x.c.x, x.c.y, x.c.scale, x.c.crop, x.c.round, x.c.in,
        x.c.volume_db, !!BVIDS[x.c.src]].join(',')).join('\n');
-  if (sig === ovSig) {
-    let host = $('pvrem');
-    if (!host) {
-      host = document.createElement('div'); host.id = 'pvrem'; host.className = 'pvrem';
-      box.appendChild(host); remPreviewSig = '';
-    }
-    buildRemotionEls(host);
-    return;
-  }
+  if (sig === ovSig) return;
   ovSig = sig;
-  stopRemotionPreview(); remPreviewHost = null; remPreviewSig = '';
   box.innerHTML = '';
   ovEls = [];
   for (const x of items) {
@@ -9090,8 +8650,8 @@ function buildOverlayEls() {
       el._c = true;                   // can neo theo TAM anh
       el._vid = isBvid;
     }
-    // Thu tu noi bo: B-roll (0) -> Remotion (1) -> Chu (2). Hook/Nguon van
-    // la sibling z-index 3/4 nam tren ca #pvov nhu truoc.
+    // Thu tu noi bo: B-roll (0) -> Chu (2). Hook/Nguon van la sibling
+    // z-index 3/4 nam tren ca #pvov nhu truoc.
     el.style.zIndex = x.kind === 'text' ? 2 : 0;
     el._clip = x.c;
     // Anh ve xong moi biet ty le that -> ve lai khung chon. Khong co dong nay
@@ -9104,9 +8664,6 @@ function buildOverlayEls() {
     box.appendChild(el);
     ovEls.push(el);
   }
-  const host = document.createElement('div');
-  host.id = 'pvrem'; host.className = 'pvrem';
-  box.appendChild(host); buildRemotionEls(host);
 }
 
 // Dat lai vi tri / do mo cua cac lop phu theo giay t. Cong thuc lay tu ovAt(),
@@ -9117,7 +8674,7 @@ function buildOverlayEls() {
 // phai tren tam gradient phu kin khung (no luon la ca khung, do ra vo nghia).
 const ovElOf = c => ovEls.find(x => x._clip === c
                                  && (!x._part || x._part === 'text'))
-                 || remPreviewEls.find(x => x._clip === c) || null;
+                 || null;
 
 function paintOverlays(t) {
   for (const el of ovEls) {
@@ -9157,103 +8714,6 @@ function paintOverlays(t) {
     const tf = (el._c ? 'translate(-50%,-50%) ' : '')
       + `translate(${(st.dx * PVW).toFixed(2)}px,${(st.dy * PVH).toFixed(2)}px)`;
     if (el._tf !== tf) { el.style.transform = tf; el._tf = tf; }
-  }
-  paintRemotion(t);
-}
-
-function paintRemotion(t) {
-  const host = $('pvrem');
-  if (!host) return;
-  const arr = remotionArr(), fps = remotionFps();
-  // Khong con "do dai container" rieng: clip nao dang chay thi layer con song,
-  // dung nhu b-roll va the chu.
-  const rootOn = !!REM && arr.length > 0 && !layOff('remotion')
-                 && arr.some(c => remClipFrame(c, t) != null);
-  if (!rootOn) {
-    host.style.display = 'none'; stopRemotionPreview(); return;
-  }
-  host.style.display = '';
-  const rw = Math.max(1, +(REM.width || 1080));
-  const rh = Math.max(1, +(REM.height || 1920));
-  const scale = PVW / rw;
-  host.style.height = `${(PVW * rh / rw / Math.max(1, PVH) * 100).toFixed(4)}%`;
-  host.style.backgroundColor = 'transparent';
-  host.style.backgroundColor = REM.background || 'transparent';
-
-  for (const el of remPreviewEls) {
-    const c = el._clip, local = remClipFrame(c, t), media = el._media;
-    if (local == null) {
-      el.style.display = 'none';
-      if (media && media.tagName === 'VIDEO' && !media.paused) media.pause();
-      el._active = false;
-      continue;
-    }
-    el.style.display = 'block';
-    // Dat bang % khung y het b-roll: x/y la TAM, scale la be ngang. Nho vay
-    // khung chon, keo, phong, can le dung chung code voi hai layer kia.
-    const num = (v, d) => Number.isFinite(+v) ? +v : d;
-    el.style.left = `${num(c.x, 50)}%`;
-    el.style.top = `${num(c.y, 50)}%`;
-    el.style.width = `${num(c.scale, 60)}%`;
-    el.style.height = 'auto';
-    const radius = Math.max(0, Math.min(50, num(c.round, 0)));
-    el.style.borderRadius = radius + '%';
-    el.style.overflow = radius ? 'hidden' : 'visible';
-    el.style.zIndex = String(arr.indexOf(c));
-
-    const mot = remMotionAt(c.anim_in, local,
-      Math.max(1, Math.round((+c.dur || 1) * fps)),
-      Math.max(1, Math.round((+c.adur || .5) * fps)));
-    // Moi do dai TINH BANG PIXEL trong transform deu la pixel cua khung
-    // composition (1080x1920), phai quy ve pixel cua khung xem thu. Ke ca
-    // `perspective`: de nguyen 1200px tren mot the rong ~310px thi cu lat
-    // trong preview phang hon han ban render. Dung co `g` — mot preset chi co
-    // mot phep moi loai, nhung de sot thi lan sau them preset la lech ngay.
-    const motionTf = mot.transform
-      .replace(/translateY\(([-0-9.]+)px\)/g, (_, n) => `translateY(${(+n * scale).toFixed(3)}px)`)
-      .replace(/translateX\(([-0-9.]+)px\)/g, (_, n) => `translateX(${(+n * scale).toFixed(3)}px)`)
-      .replace(/perspective\(([-0-9.]+)px\)/g, (_, n) => `perspective(${(+n * scale).toFixed(3)}px)`);
-    // blur cung la pixel cua composition. Khong dat lai '' thi clip doi tu
-    // blur-in sang preset khac van dinh nguyen do mo cu.
-    el.style.filter = mot.filter
-      ? mot.filter.replace(/blur\(([-0-9.]+)px\)/g,
-          (_, n) => `blur(${(+n * scale).toFixed(3)}px)`)
-      : '';
-    // Hop neo theo TAM (giong b-roll), nen phai dua goc tren-trai ve tam
-    // truoc moi phep khac — dung thu tu ma ManifestComposition dang dung.
-    el.style.transform = ['translate(-50%, -50%)', motionTf]
-      .filter(Boolean).join(' ');
-    el.style.opacity = String(mot.opacity);
-
-    if (c.type === 'text') {
-      el.style.color = c.color || '#ffffff';
-      el.style.fontFamily = c.fontFamily || 'Arial, sans-serif';
-      el.style.fontSize = `${Math.max(1, num(c.fontSize, 72)) * scale}px`;
-      el.style.fontWeight = c.fontWeight == null ? '700' : String(c.fontWeight);
-      el.style.lineHeight = String(num(c.lineHeight, 1.15));
-      el.style.textAlign = c.textAlign || 'left';
-      el.style.backgroundColor = c.backgroundColor || 'transparent';
-      el.style.padding = `${Math.max(0, num(c.padding, 0)) * scale}px`;
-      el.style.whiteSpace = 'pre-wrap';
-    } else if (media) {
-      media.style.objectFit = c.fit || 'cover';
-      if (media.tagName === 'VIDEO') {
-        const want = (Math.max(0, num(c.trimBefore, 0)) + local) / fps;
-        const drift = (media.currentTime || 0) - want;
-        media.volume = Math.max(0, Math.min(1, num(c.volume, 1)));
-        if (!el._active || Math.abs(drift) > (PVRUN ? .75 : .02)) {
-          try { media.currentTime = want; } catch (e) {}
-        }
-        if (PVRUN) {
-          media.playbackRate = Math.abs(drift) < .04 ? 1 : (drift > 0 ? .96 : 1.04);
-          if (media.paused) media.play().catch(() => {});
-        } else {
-          if (!media.paused) media.pause();
-          if (media.playbackRate !== 1) media.playbackRate = 1;
-        }
-      }
-    }
-    el._active = true;
   }
 }
 
@@ -9307,9 +8767,6 @@ function paintOvEdit() {
   $('pvzoom').classList.toggle('scene-edit', !!el && !!el._scene);
   let ui = box.querySelector('.ovbox'), pin = box.querySelector('.ovpin');
   for (const x of ovEls) x.classList.toggle('sel', x === el);
-  // The cua layer Remotion nam o host rieng nhung cung luat: chi the DANG
-  // CHON moi nhan chuot, nen no khong cuop cu bam cua lop phu khac.
-  for (const x of remPreviewEls) x.classList.toggle('sel', x === el);
   if (!el) {
     if (ui) ui.remove();
     if (pin) pin.remove();
@@ -9483,13 +8940,6 @@ function ovDrag(e, mode) {
 // Trong lúc kéo chỉ sửa style của the dang co, KHONG redraw ca ban dung: redraw
 // dung lai toan bo track va tai lai anh, keo se giat.
 function syncOvEl(c) {
-  // The cua layer Remotion nam o mot host khac (#pvrem) nhung dung cung he %,
-  // nen keo/phong tren khung xem thu di chung mot duong voi b-roll.
-  for (const el of remPreviewEls) {
-    if (el._clip !== c) continue;
-    el.style.left = c.x + '%'; el.style.top = c.y + '%';
-    el.style.width = c.scale + '%';
-  }
   for (const el of ovEls) {
     if (el._clip !== c) continue;
     el.style.left = c.x + '%'; el.style.top = c.y + '%';
@@ -10137,35 +9587,6 @@ function syncAudio() {
     });
   });
 
-  // Audio con cua Remotion cung phat truc tiep tu manifest tren preview.
-  // Moi clip mot the rieng de hai Sequence chong nhau duoc tron giong render.
-  const rkeep = new Set();
-  const ractive = (PVRUN && REM && !layOff('remotion'))
-    ? remotionArr().filter(c => c.type === 'audio' && remClipFrame(c, PVT) != null)
-    : [];
-  for (const c of ractive) {
-    const key = 'remotion-' + audioId(c); rkeep.add(key);
-    let el = box.querySelector(`audio[data-key="${key}"]`);
-    if (!el) {
-      el = document.createElement('audio');
-      el.dataset.kind = 'remotion'; el.dataset.key = key; box.appendChild(el);
-    }
-    const path = remPreviewURL(c.src);
-    if (!path) { if (!el.paused) el.pause(); continue; }
-    if (el.dataset.p !== path) {
-      el.pause(); el.dataset.p = path; el.src = path; el.load();
-    }
-    const local = remClipFrame(c, PVT) || 0;
-    const want = (Math.max(0, +c.trimBefore || 0) + local) / remotionFps();
-    if (Math.abs(el.currentTime - want) > .3) {
-      try { el.currentTime = want; } catch (e) {}
-    }
-    el.volume = Math.max(0, Math.min(1, Number.isFinite(+c.volume) ? +c.volume : 1));
-    if (el.paused) el.play().catch(() => {});
-  }
-  box.querySelectorAll('audio[data-kind="remotion"]').forEach(el => {
-    if (!rkeep.has(el.dataset.key)) { el.pause(); el.remove(); }
-  });
 }
 
 // Vach chi thoi gian. Nam trong MAT PHANG NOI DUNG cua .tracks de cuon ngang
@@ -10377,22 +9798,8 @@ function updateBar() {
   paintJobUi();
 }
 
-// Server cu dang chay co the chua biet doc progress Remotion va tra ve 0 suot
-// buoc encode. Doc dong log ngay tren client de job DANG CHAY cung hien duoc
-// tien do sau khi reload trang; server moi van la nguon chinh qua j.progress.
 function jobProgress(j) {
-  let progress = Number(j && j.progress) || 0;
-  if (!j || jobKind(j) !== 'render' || progress >= 82) return progress;
-  for (let i = (j.log || []).length - 1; i >= 0; i--) {
-    const m = String(j.log[i]).match(/\b(Rendered|Encoded)\s+(\d+)\/(\d+)\b/);
-    if (!m || +m[3] <= 0) continue;
-    const ratio = Math.max(0, Math.min(1, +m[2] / +m[3]));
-    // Render frame chiem 0..5%; encode VP8 alpha moi la buoc dai, chiem 5..82%.
-    // Thang cu nen ca encode vao 4..8% nen nut co the dung o 7% hon 10 phut.
-    const remotion = m[1] === 'Encoded' ? 5 + ratio * 77 : ratio * 5;
-    return Math.max(progress, remotion);
-  }
-  return progress;
+  return Number(j && j.progress) || 0;
 }
 
 function opts(withHook) {
@@ -10417,7 +9824,6 @@ function opts(withHook) {
     // _plan.json — khong the ap the chu cua folder nay sang folder khac.
     broll: withHook ? BR : null,
     text: withHook ? TX : null,
-    ...(withHook && REM ? {remotion: REM} : {}),
     plan: withHook && Array.isArray(PLAN) ? PLAN : null,
     total: withHook ? planTotal() : null,
     has_content: withHook ? hasAnyLayer() : null,
@@ -10816,7 +10222,7 @@ function bandDrag(e) {
     document.removeEventListener('mousemove', move);
     document.removeEventListener('mouseup', up);
     // bam suong = dat thanh trang o day + bo vung chon
-    if (!box) { MULTI = []; seekAt(e, bd); redraw(); return; }
+    if (!box) { MULTI = []; SELKIND = 'none'; redrawSelection(); return; }
     box.remove();
     redraw();
   };
@@ -10944,12 +10350,6 @@ api('/api/init').then(d => {
   NGUON = d.nguon; NGBO = d.nguon.default || (d.nguon.bo || [])[0] || NGBO;
   TEXTC = d.text;
   CROPS = d.crops || [''];
-  if (d.remotion && Array.isArray(d.remotion.motions) && d.remotion.motions.length) {
-    REM_MOTIONS = d.remotion.motions;
-    REM_MOTION_LBL = d.remotion.motion_lbl || {};
-  }
-  REM_ELEMENTS = (d.remotion && d.remotion.elements) || [];
-  drawElementPane();
   TRC = d.trans || null;
   drawTransPane();
   YTDLP = !!d.ytdlp;
@@ -11247,8 +10647,6 @@ function initDrop() {
     // duong tai file ben duoi — thoat ngay o day, khong thi track nao dang o
     // duoi con tro cung sang len va nhan lai bao "tha vao layer".
     if (TRDRAG) { trDragOver(e); return; }
-    // Keo mot element tu thu vien: dich la track Remotion, khong phai mot file.
-    if (ELDRAG) { elDragOver(e); return; }
     // Keo mot o tu kho source: khong phai file tu Finder, va dich la MOT CLIP
     // chu khong phai ca mot layer — nen no co bo nhan / bo lam sang rieng.
     if (SRCDRAG) { srcDragOver(e); return; }
@@ -11273,15 +10671,12 @@ function initDrop() {
       document.querySelectorAll('#t-src .grip.txhot').forEach(x =>
         x.classList.remove('txhot'));
     }
-    if (ELDRAG) document.querySelectorAll('.trk.rem.eldrop').forEach(x =>
-      x.classList.remove('eldrop'));
     if (SRCDRAG) swapHot(null);
     dropHint(null); dragTag(null);
   });
   deck.addEventListener('drop', async e => {
     e.preventDefault();
     if (TRDRAG) { trDoDrop(e); return; }
-    if (ELDRAG) { elDoDrop(e); return; }
     if (SRCDRAG) { await srcDoDrop(e); return; }
     dropHint(null); dragTag(null);
     if (!cur) { toast('Chọn một thư mục trước đã'); return; }
@@ -11345,9 +10740,7 @@ initDrop();
 initSourceBox();
 $('tabProp').onclick = () => deckTab('prop');
 $('tabTrans').onclick = () => { deckTab('trans'); drawTransPane(); };
-$('tabEl').onclick = () => deckTab('el');
-// Tab Chuyen canh dang an: giau ca nut lan pane. Hang tab chi tro thanh mot
-// dong tieu de khi CON DUNG MOT nut — gio van con Element nen giu nguyen tab.
+// Tab Chuyen canh dang an: giau ca nut lan pane, chi con tab Thuoc tinh.
 if (!TRTAB) {
   $('tabTrans').style.display = 'none';
   $('paneTrans').style.display = 'none';
@@ -11645,3 +11038,195 @@ addEventListener('mousemove', e => {
   el.style.left = (e.clientX + 14) + 'px';
   el.style.top = (e.clientY + 16) + 'px';
 }, {passive: true});
+
+
+// ── Timeline presentation: server decisions are replayed, never fabricated. ──
+let SERVER_AUTLOCK = false, SERVER_LOCK_STATE = null, TIMELINE_PLAYING = false, TIMELINE_EPOCH = 0;
+let TIMELINE_RUN = '', TIMELINE_SEQ = 0, TIMELINE_QUEUE = [];
+let SOURCE_FILTER = 'all', SOURCE_QUERY = '', SELECTED_SOURCE = '';
+let AUTO_FOLD_EMPTY = true;
+const EXPANDED_EMPTY = new Set();
+const uiDelay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function emptyTimelineLayer(k) {
+  return k === 'text' ? !TX.length : k === 'broll' ? !BR.length :
+    k === 'bg' ? !curInfo?.bgimg : false;
+}
+function sceneClaim(s, i) {
+  const words = curInfo?.voice_timeline?.words || [];
+  const a = sceneStart(i), b = a + s.dur;
+  // Map project time through the actual voice clip (offset/trim included).
+  const phrases = VO.flatMap(c => {
+    const lo = Math.max(a, c.at), hi = Math.min(b, c.at + c.dur);
+    if (hi <= lo) return [];
+    return words.filter(w => w.at >= lo - c.at + (c.in || 0) - .001 &&
+      w.at < hi - c.at + (c.in || 0) - .001).map(w => w.w);
+  });
+  return phrases.join(' ').trim() || s.claim || '';
+}
+function sceneStatus(s, i) {
+  if (!s.src || s.need) return {kind:'missing', label:'Thiếu hình'};
+  if (['NEEDS_REVIEW','FAIL_SAFE','FALLBACK','NEEDS_SOURCE'].includes(s.visual_quality))
+    return {kind:'review', label:'Cần xem lại'};
+  if ((PLAN || []).some((c, j) => j < i && c.src === s.src))
+    return {kind:'repeat', label:'Dùng lặp'};
+  return {kind:'ready', label:s.visual_quality === 'MANUAL' ? 'Đã chọn tay' : 'Đã ghép'};
+}
+function sceneContextHTML(s, i) {
+  const status = sceneStatus(s, i), meta = curInfo?.source_meta?.[s.src] || {};
+  const origin = {article:'Trong bài gốc', external:'Tìm bổ sung', local:'File trong thư viện'}[meta.origin] || 'Chưa rõ nguồn';
+  return `<div class="scene-context f-wide"><header><strong>Cảnh ${i + 1}</strong><span>${VIDS[s.src] ? 'VIDEO' : s.src ? 'ẢNH' : 'CHỜ SOURCE'}</span></header>
+    <p>${esc(sceneClaim(s, i) || 'Chưa có lời đọc tại khoảng này.')}</p>
+    <footer><span class="${status.kind}">${esc(status.label)}</span><span>${origin}</span></footer>
+    <small title="${esc(s.src || '')}">${esc(s.src || 'Chọn source từ thư viện để lấp cảnh')}</small></div>`;
+}
+function filmstripHTML(s, width) {
+  const count = Math.min(5, Math.max(1, Math.ceil(width / 100)));
+  return `<div class="scene-filmstrip">${Array.from({length:count}, (_, j) =>
+    `<video preload="metadata" muted playsinline src="${srcURL(s.src)}#t=${((s.in || 0) + Math.max(0, s.dur - .1) * j / count).toFixed(2)}"></video>`).join('')}</div>`;
+}
+function timelineContext() {
+  installTimelineControls();
+  const issues = (PLAN || []).map((s,i) => ({s,i, status:sceneStatus(s,i)}))
+    .filter(x => x.status.kind !== 'ready');
+  $('reviewNext').textContent = issues.length ? `Cần xem · ${issues.length}` : 'Không có cảnh được đánh dấu';
+  $('reviewNext').disabled = !issues.length || AUTLOCK;
+  $('timelineSummary').textContent = `${(PLAN || []).length} cảnh · ${scenesTotal().toFixed(1)}s`;
+}
+function drawSourceSelection() {
+  installTimelineControls();
+  const n = SELECTED_SOURCE;
+  if (!(curInfo?.sources || []).some(x => base(x) === n)) {
+    SELECTED_SOURCE = ''; $('sourcePreview').hidden = true; return;
+  }
+  const meta = curInfo.source_meta?.[n] || {};
+  $('sourcePreview').hidden = false;
+  $('sourcePreview').innerHTML = `<header><b>Xem source</b><button id="closeSourcePreview" aria-label="Đóng xem source">×</button></header>${VIDS[n] ? `<video src="${srcURL(n)}" controls preload="metadata"></video>` : `<img src="${srcURL(n)}" alt="">`}
+    <p title="${esc(n)}">${esc(meta.caption || n)}</p><div><button id="sourceAppend">+ Thêm cảnh</button><button id="sourceReplace">Thay cảnh ${SEL + 1}</button></div>`;
+  $('closeSourcePreview').onclick = () => { SELECTED_SOURCE=''; drawSourceBox(true); };
+  $('sourceAppend').disabled = AUTLOCK || layLock('src');
+  $('sourceReplace').disabled = AUTLOCK || layLock('src') || SELKIND !== 'scene' || !PLAN?.[SEL];
+  $('sourceAppend').onclick = () => { if (!AUTLOCK && !layLock('src')) appendSrc([n]); };
+  $('sourceReplace').onclick = () => { if (!AUTLOCK && !layLock('src')) swapScene(SEL,n); };
+}
+function installTimelineControls() {
+  if ($('timelineSummary')) return;
+  const panel = document.querySelector('.timeline-panel');
+  if (!panel) return;
+  panel.insertAdjacentHTML('afterbegin', `<div id="timelineResize" role="separator" tabindex="0" aria-label="Đổi chiều cao timeline" aria-orientation="horizontal" aria-valuemin="280" aria-valuemax="650" aria-valuenow="390"><i></i></div>`);
+  panel.querySelector('.timeline-title').innerHTML = '<b>Timeline</b><span id="timelineSummary"></span>';
+  panel.querySelector('.timeline-head').insertAdjacentHTML('afterend', `<div class="timeline-contextbar"><span>Hình ảnh ↔ Lời đọc</span><button id="reviewNext"></button><button id="emptyFold" aria-pressed="true">Thu gọn lớp trống</button><button id="sceneSize" aria-pressed="true">Cảnh lớn</button></div>`);
+  $('reviewNext').onclick = () => {
+    const ids = (PLAN || []).map((s,i) => sceneStatus(s,i).kind !== 'ready' ? i : -1).filter(i => i >= 0);
+    const next = ids.find(i => i > SEL) ?? ids[0]; if (next == null) return;
+    SELKIND = 'scene'; SEL = next; MULTI = []; redrawSelection();
+    $('t-src').querySelector(`[data-i="${next}"]`)?.scrollIntoView({block:'nearest',inline:'nearest',behavior:'smooth'});
+  };
+  $('emptyFold').onclick = () => { AUTO_FOLD_EMPTY = !AUTO_FOLD_EMPTY; $('emptyFold').setAttribute('aria-pressed',String(AUTO_FOLD_EMPTY)); drawAll(); };
+  $('sceneSize').onclick = () => { document.body.classList.toggle('small-scenes'); $('sceneSize').setAttribute('aria-pressed',String(!document.body.classList.contains('small-scenes'))); relayout(); };
+  const size = h => {
+    const px = Math.max(280, Math.min(innerHeight - 190, h));
+    document.documentElement.style.setProperty('--timeline-height',px+'px');
+    $('timelineResize').setAttribute('aria-valuenow',String(Math.round(px)));
+    relayout(); return px;
+  };
+  try { const h = Number(localStorage.getItem('timeline-height-v2')); if (h) document.documentElement.style.setProperty('--timeline-height',Math.min(innerHeight-190,h)+'px'); } catch (_) {}
+  $('timelineResize').onpointerdown = e => {
+    e.preventDefault(); const y=e.clientY, h=panel.getBoundingClientRect().height, grip=e.currentTarget;
+    grip.setPointerCapture(e.pointerId);
+    grip.onpointermove = ev => size(h+y-ev.clientY);
+    grip.onpointerup = grip.onpointercancel = () => { grip.onpointermove=null; try { localStorage.setItem('timeline-height-v2',String(panel.getBoundingClientRect().height)); } catch (_) {} };
+  };
+  $('timelineResize').onkeydown = e => { if (['ArrowUp','ArrowDown'].includes(e.key)) { e.preventDefault(); size(panel.getBoundingClientRect().height+(e.key==='ArrowUp'?20:-20)); } };
+  $('srclist').insertAdjacentHTML('beforebegin', `<div class="source-filters"><input id="sourceSearch" aria-label="Tìm trong thư viện" placeholder="Tìm source…"><select id="sourceFilter" aria-label="Lọc nguồn"><option value="all">Tất cả</option><option value="unused">Chưa dùng</option><option value="article">Trong bài</option><option value="external">Tìm thêm</option></select></div>`);
+  document.body.insertAdjacentHTML('beforeend','<aside id="sourcePreview" class="source-preview" aria-label="Xem source" hidden></aside>');
+  $('sourceFilter').onchange = e => { SOURCE_FILTER=e.target.value; drawSourceBox(true); };
+  $('sourceSearch').oninput = e => { SOURCE_QUERY=e.target.value.trim().toLocaleLowerCase(); drawSourceBox(true); };
+  $('srclist').addEventListener('keydown',e => { if ((e.key==='Enter'||e.key===' ') && e.target.matches('.srcrow')) {e.preventDefault();e.target.click();} });
+}
+function cancelTimelinePresentation() {
+  if ($('sourcePreview')) $('sourcePreview').hidden=true;
+  TIMELINE_EPOCH++; TIMELINE_QUEUE=[]; TIMELINE_PLAYING=false; TIMELINE_RUN=''; TIMELINE_SEQ=0;
+  document.querySelectorAll('.source-flight').forEach(x=>x.remove());
+}
+function receiveTimelineEvents(data,path,locked,initial = false) {
+  if (!data?.run || !Array.isArray(data.events)) return;
+  if (TIMELINE_RUN !== data.run) {
+    if (TIMELINE_RUN) cancelTimelinePresentation();
+    TIMELINE_RUN=data.run; TIMELINE_SEQ=0;
+  }
+  // The first SSE snapshot is a baseline, including when the job is running.
+  // Opening a timeline never replays decisions made before subscribing.
+  if (initial || !locked) {
+    TIMELINE_SEQ=data.events.at(-1)?.seq || 0;
+    return;
+  }
+  const fresh=data.events.filter(e => e.seq>TIMELINE_SEQ);
+  if (!fresh.length) return;
+  TIMELINE_SEQ=fresh.at(-1).seq; TIMELINE_QUEUE.push(...fresh);
+  if (!TIMELINE_PLAYING) playTimelineEvents(path);
+}
+function selectedSourceArrivals(event) {
+  // A changed snapshot is not a source-selection decision (e.g. final reorder).
+  return [...new Set(event.selected || [])].map(i=>({r:event.rows[i],i}))
+    .filter(({r})=>r?.src && !r.need);
+}
+async function flySourceToScene(name,index,epoch) {
+  const dest=$('t-src')?.querySelector(`[data-i="${index}"]`);
+  const from=[...document.querySelectorAll('.srcrow')].find(x=>x.dataset.n===name);
+  if (!dest) return;
+  dest.scrollIntoView({block:'nearest',inline:'nearest'});
+  from?.scrollIntoView({block:'nearest',inline:'nearest'});
+  const a=(from || $('srctog')).getBoundingClientRect(), b=dest.getBoundingClientRect();
+  const ghost=document.createElement('div'); ghost.className='source-flight';
+  ghost.style.cssText=`left:${a.left}px;top:${a.top}px;width:${Math.max(44,a.width)}px;height:${Math.max(44,a.height)}px`;
+  const thumb=from?.querySelector('img,video');
+  if (thumb) ghost.appendChild(thumb.cloneNode(true)); else ghost.textContent='Source';
+  document.body.appendChild(ghost);
+  const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  try {
+    await ghost.animate([{transform:'translate(0,0) scale(1)',opacity:1},
+      {transform:`translate(${b.left-a.left}px,${b.top-a.top}px) scale(${Math.min(1.5,b.width/Math.max(44,a.width))})`,opacity:.85}],
+      {duration:reduced?0:520,easing:'cubic-bezier(.2,.7,.25,1)'}).finished;
+    if (epoch===TIMELINE_EPOCH) dest.animate([{boxShadow:'inset 0 0 0 3px #9be8fa'},{boxShadow:'inset 0 0 0 0 transparent'}],{duration:400});
+  } catch (_) {} finally { ghost.remove(); }
+}
+async function playTimelineEvents(path) {
+  const epoch=TIMELINE_EPOCH;
+  TIMELINE_PLAYING=true; AUTLOCK=true; document.body.classList.add('automation-locked');
+  clearTimeout(saveTimer); savePend=false;
+  try {
+    const info=await api('/api/folder?path='+encodeURIComponent(path));
+    if (epoch!==TIMELINE_EPOCH || path!==cur) return;
+    curInfo=info;
+    await loadPlan(false,false);
+    if (epoch!==TIMELINE_EPOCH || path!==cur) return;
+    while (TIMELINE_QUEUE.length && epoch===TIMELINE_EPOCH && path===cur) {
+      const event=TIMELINE_QUEUE.shift();
+      if (event.voice_at != null && VO.length) VO[0].at=event.voice_at;
+      const arrivals=selectedSourceArrivals(event);
+      if (arrivals.some(({r})=>!(curInfo.sources || []).some(n=>base(n)===r.src))) {
+        const [fresh, metadata]=await Promise.all([
+          api('/api/folder?path='+encodeURIComponent(path)), api('/api/plan?path='+encodeURIComponent(path))]);
+        if (epoch!==TIMELINE_EPOCH || path!==cur) return;
+        curInfo=fresh; VIDS=metadata.vids || {}; MENUS=metadata.menus || {}; ALLM=metadata.all || ALLM;
+      }
+      const intermediate=event.rows.map((r,i)=> arrivals.some(a=>a.i===i) ? {...r,src:'',need:true} : {...r});
+      PLAN=intermediate; AUT_SCENES=event.scenes || []; AUT_ASSETS=[...new Set([...(event.assets || []),...arrivals.map(a=>a.r.src)])];
+      drawAll();
+      if (event.stage) { $('timelineSummary').textContent=event.stage; paintAutomationMarker({locked:true,area:'timeline',stage:event.stage,progress:SERVER_LOCK_STATE?.progress || 0}); }
+      if (!arrivals.length) await uiDelay(matchMedia('(prefers-reduced-motion: reduce)').matches?0:180);
+      // Bound catch-up latency while showing every actual arrival.
+      await Promise.all(arrivals.map(({r,i})=>flySourceToScene(r.src,i,epoch)));
+      if (epoch!==TIMELINE_EPOCH || path!==cur) return;
+      PLAN=event.rows.map(r=>({...r})); drawAll();
+    }
+  } catch(e) { console.warn('Timeline presentation:',e.message); }
+  finally {
+    if (epoch===TIMELINE_EPOCH && path===cur) {
+      TIMELINE_PLAYING=false; setAutomationLock(SERVER_LOCK_STATE);
+      await reloadAutomationRevision(path);
+      if (TIMELINE_QUEUE.length) playTimelineEvents(path);
+    }
+  }
+}

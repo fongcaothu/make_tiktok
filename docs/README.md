@@ -1,10 +1,7 @@
 # Tài liệu — bản đồ
 
-Tách ra từ `CLAUDE.md` ngày 2026-09-03. Trước đó tất cả nằm trong một file
-**335 KB / 5.460 dòng**, mà file đó được nạp vào context **mỗi phiên làm việc**.
-
-Mục lục và bốn luật cốt lõi vẫn ở [`../CLAUDE.md`](../CLAUDE.md); luật vận hành
-(cổng duyệt Telegram, quyền của Hermes) ở [`../AGENTS.md`](../AGENTS.md).
+Mục lục và năm luật cốt lõi ở [`../CLAUDE.md`](../CLAUDE.md); luật vận hành
+(Telegram, quyền của Hermes) ở [`../AGENTS.md`](../AGENTS.md).
 
 Thư mục ở đây **song ánh với thư mục code**:
 
@@ -18,7 +15,6 @@ Thư mục ở đây **song ánh với thư mục code**:
 ## Đọc theo việc đang làm
 
 - **Sắp sửa engine** → [`engine/pitfalls.md`](engine/pitfalls.md) trước đã.
-  Mỗi dòng ở đó là một lỗi đã mất nhiều giờ để tìm ra.
 - **Sửa timeline / bàn dựng** → [`webui/timeline.md`](webui/timeline.md)
 - **Sửa lớp phủ (hook, chữ, b-roll)** → [`webui/overlays.md`](webui/overlays.md)
 - **Sửa pipeline tự động** → [`automation/pipeline.md`](automation/pipeline.md)
@@ -27,6 +23,6 @@ Thư mục ở đây **song ánh với thư mục code**:
 
 ## Quy ước
 
-Mỗi file giữ nguyên văn phần tương ứng của `CLAUDE.md` cũ: **số đo thật, lỗi đã
-sụp, và lý do**. Đừng rút gọn chúng thành lời khuyên chung chung — giá trị nằm ở
-con số và ở câu chuyện vì sao cách kia sai.
+Giữ luật, bất biến, tên hàm, hằng số, ngưỡng và mục "đừng làm lại" kèm một câu
+lý do. Không ghi lịch sử, ngày tháng, nhật ký debug hay bảng số đo — những thứ
+đó ở git log.

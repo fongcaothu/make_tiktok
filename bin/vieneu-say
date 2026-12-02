@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Doc mot doan van ra WAV, dung DUNG duong giong cua WebUI — cho repo khac goi.
+
+    bin/vieneu-say --text "Xin chao" --out /duong/dan/voice.wav
+    bin/vieneu-say --text-file bai.txt --voice "Vivibe" --speed 1.2 --out a.wav
+    bin/vieneu-say --list
+
+Khong chep lai gi: goi thang `tts_vieneu()` cua webui.py, nen VieNeu, bien moi
+truong offline va hau ky rieng tung giong (`VOICE_AF`, vd. HIGH_CLEAR_AF cua
+giong nu thanh thot) giong het ban server. Sua giong o webui.py la lenh nay
+doi theo. Mac dinh doc bang giong chinh (`LINK_TTS_PROFILE`).
+
+Khong can server dang chay. Khoa VIENEU_CPU chi co trong mot tien trinh: chay
+lenh nay cung luc server dang doc thi hai ban tranh CPU, ca hai cung cham.
+"""
+
+import argparse
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "files" / "web"))
+
+# ffmpeg cua may nay nam o ~/.local/bin (khong co Homebrew); repo goi vao
+# chua chac co thu muc do trong PATH.
+_local_bin = Path.home() / ".local" / "bin"
+if _local_bin.is_dir():
+    os.environ["PATH"] = f"{_local_bin}{os.pathsep}{os.environ.get('PATH', '')}"
+
+import webui  # noqa: E402
+
+
+class EchoLog(list):
+    """job["log"] cua webui, in them ra stderr de repo goi vao thay tien do."""
+
+    def append(self, line):
+        super().append(line)
+        print(line, file=sys.stderr)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    src = ap.add_mutually_exclusive_group()
+    src.add_argument("--text")
+    src.add_argument("--text-file")
+    ap.add_argument("--voice", default=webui.LINK_TTS_PROFILE[len("vieneu:"):],
+                    help="ten giong, mac dinh la giong chinh cua he thong")
+    ap.add_argument("--speed", type=float, default=1.0, help="0.5-2.0")
+    ap.add_argument("--out", help="file WAV dau ra")
+    ap.add_argument("--list", action="store_true", help="liet ke giong")
+    ap.add_argument("-q", "--quiet", action="store_true")
+    a = ap.parse_args()
+
+    if a.list:
+        for p in webui.vieneu_profiles():
+            name = p["id"][len("vieneu:"):]
+            tag = " (giong chinh)" if p["id"] == webui.LINK_TTS_PROFILE else ""
+            post = " +hau ky" if webui.voice_af(name) else ""
+            print(f"{name}{tag}{post}")
+        return 0
+    text = (Path(a.text_file).read_text("utf-8") if a.text_file
+            else a.text or "").strip()
+    if not text or not a.out:
+        ap.error("can --text hoac --text-file, va --out")
+
+    job = {"log": [] if a.quiet else EchoLog()}
+    out = Path(a.out).expanduser().resolve()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        wav = webui.tts_vieneu(job, lambda _p: None, Path(tmp), text,
+                               a.voice, a.speed)
+        shutil.copyfile(wav, out)
+    print(out)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except RuntimeError as exc:
+        print(f"loi: {exc}", file=sys.stderr)
+        sys.exit(1)

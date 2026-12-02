@@ -63,8 +63,9 @@ Khi vào timeline, chạy lần lượt:
 ### 4. TTS đọc voice AI vừa viết
 - **Loading TTS hiện trên layer Voice** (`voice.wav` + thanh tiến độ trên track
   Audio — cơ chế `isTtsJob('competitor-voice')` + `drawVoiceTrack`).
-- Giọng mặc định `vieneu:Nam Thanh` speed 1.2; đây cũng là giọng bắt buộc cho
-  flow link báo/Facebook để mọi nội dung tạo từ link có cùng giọng nam Thanh.
+- Giọng mặc định `vieneu:Giọng nữ thánh thót` (giọng chính của hệ thống) speed 1.2; đây cũng
+  là giọng bắt buộc cho flow link báo/Facebook để mọi nội dung tạo từ link có
+  cùng một giọng.
 
 ### 5. Phân tích HÌNH ẢNH trên Cảnh chính (sau khi voice đã vào layer Voice)
 - **Tooltip đầy đủ từng bước**: dò cắt cảnh → fingerprint (pixel-median + dHash)

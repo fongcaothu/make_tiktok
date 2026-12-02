@@ -12,6 +12,7 @@ ra sai bo. Test nay giu dung mot dieu: moi duong deu di qua HOOK_BO/DEFAULT_BO,
 va id mau CU trong `_plan.json` da luu van chay chu khong vo.
 """
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -188,6 +189,52 @@ class OpenShotTest(unittest.TestCase):
         rows = self.shot("a.jpg", 1920, 1080)
         self.assertNotIn("align", rows[1])
         self.assertNotIn("scale", rows[1])
+
+    def vid(self, name, w, h):
+        """Mot mp4 that, mau dac — chi can dung kich thuoc de `dims_of()` doc."""
+        p = self.dir / name
+        subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+             "-f", "lavfi", "-i", f"color=c=navy:s={w}x{h}:d=1",
+             "-pix_fmt", "yuv420p", str(p)], check=True, capture_output=True)
+        return name
+
+    def test_a_landscape_video_is_seated_just_like_an_image(self):
+        """Duong cat o mep duoi la HINH HOC, khong phai chuyen dong.
+
+        Truoc 2026-09-05 video bi bo qua o buoc nay voi ly do "no da co chuyen
+        dong cua chinh no" — nhung mot khung 16:9 dat giua khung 9:16 thi mep
+        duoi nam tro giua vung trong suot cua the hook, video hay anh deu the.
+        """
+        if not shutil.which("ffmpeg"):
+            self.skipTest("khong co ffmpeg")
+        top, bot = webui.hook_gradient()
+        src = self.vid("v.mp4", 1920, 1080)
+        row = webui.automation_open_shot(
+            self.dir, [{"src": src, "dur": 4.0, "motion": "still"}])[0]
+        self.assertEqual(row["align"], "top")
+        edge = webui.ENGINE.W * (row["scale"] / 100) / (1920 / 1080)
+        self.assertGreater(edge, top)
+        self.assertLess(edge, bot)
+
+    def test_a_video_keeps_its_own_still_motion(self):
+        """`still` cua video = "phat clip, khong them cu may" — va no da nam
+        trong USES_FIT nen align/scale van an."""
+        if not shutil.which("ffmpeg"):
+            self.skipTest("khong co ffmpeg")
+        src = self.vid("v2.mp4", 1920, 1080)
+        row = webui.automation_open_shot(
+            self.dir, [{"src": src, "dur": 4.0, "motion": "still"}])[0]
+        self.assertEqual(row["motion"], "still")
+        self.assertIn("still", webui.ENGINE.USES_FIT)
+
+    def test_a_portrait_video_is_left_alone(self):
+        if not shutil.which("ffmpeg"):
+            self.skipTest("khong co ffmpeg")
+        src = self.vid("v3.mp4", 1080, 1440)
+        row = webui.automation_open_shot(
+            self.dir, [{"src": src, "dur": 4.0, "motion": "still"}])[0]
+        self.assertNotIn("scale", row)
 
     def test_portrait_square_and_tiny_are_left_alone(self):
         for name, w, h in (("p.jpg", 1080, 1440), ("s.jpg", 1200, 1200),

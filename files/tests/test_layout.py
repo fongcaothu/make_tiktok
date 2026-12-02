@@ -31,9 +31,11 @@ class RoleLayoutTest(unittest.TestCase):
     """Moi module nam dung thu muc vai tro cua no."""
 
     EXPECT = {
-        "web": {"webui.py", "cloudflare_auth_proxy.py"},
+        # voice_tone.py: bang hau ky giong, repo Video Audio nap theo duong dan
+        # nay — doi ten/di chuyen thi sua ca engine/tts.py ben do.
+        "web": {"webui.py", "cloudflare_auth_proxy.py", "voice_tone.py"},
         "engine": {"make_tiktok.py", "tpl_render.py", "text_render.py",
-                   "make_bg.py", "remotion_bridge.py", "vieneu_tts.py"},
+                   "make_bg.py", "vieneu_tts.py"},
         "ingest": {"article.py", "facebook_import.py", "video_understand.py",
                    "media_match.py"},
         # Telegram: Hermes telebot la duong DUY NHAT, va no song ben ngoai
@@ -42,7 +44,8 @@ class RoleLayoutTest(unittest.TestCase):
         "automation": {"source_finder.py", "source_find_worker.py",
                        "visual_planner.py", "tiktok_publisher.py",
                        "scene_sourcer.py", "video_planner.py",
-                       "capcut_export.py", "logo_check.py"},
+                       "capcut_export.py", "logo_check.py",
+                       "image_relevance.py"},
     }
 
     def test_every_module_sits_in_its_role_folder(self):

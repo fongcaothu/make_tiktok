@@ -288,27 +288,11 @@
      canh -> b-roll -> text -> hook -> nguon. */
   .pvov{position:absolute;inset:0;z-index:2;pointer-events:none;overflow:hidden}
   .pvov img,.pvov video{position:absolute;display:block;will-change:transform,opacity}
-  /* Container Remotion nam GIUA B-roll va Chu ben trong cung mat phang pvov.
-     Kich thuoc/tile cua composition do JS dat de khop cach WebM Remotion duoc
-     scale theo be ngang roi can giua luc ffmpeg ghep vao video V1. */
-  .pvrem{position:absolute;left:0;top:50%;width:100%;overflow:hidden;
-    pointer-events:none;transform:translateY(-50%);z-index:1}
-  .rempvitem{position:absolute;box-sizing:border-box;transform-origin:center center;
-    will-change:transform,opacity;overflow:visible}
-  /* The con phai nam trong dong chay bo cuc, KHONG absolute: hop cua clip
-     Remotion gio cao TU DONG theo noi dung (giong the <img> cua b-roll), ma
-     mot the absolute thi khong dong gop chieu cao nao — hop se cao 0. */
-  .rempvitem>.rempvmedia{position:static;width:100%;height:auto;
-    display:block;margin:0}
   /* #pvov giu nguyen z-index 2 ke ca luc dang chinh: thu tu chong lop tren
      khung xem thu phai dung y ban render. Bat duoc chuot la nho moi lop nam
      tren no deu pointer-events:none, chu khong phai nho z-index. */
   .pvov.edit :is(img,video).sel{pointer-events:auto;cursor:grab}
   .pvov.edit.drag :is(img,video).sel{cursor:grabbing}
-  /* Clip Remotion dang chon cung keo duoc y het the b-roll. #pvrem la
-     pointer-events:none nen chi rieng the nay bat chuot. */
-  .pvov.edit .rempvitem.sel{pointer-events:auto;cursor:grab}
-  .pvov.edit.drag .rempvitem.sel{cursor:grabbing}
   /* Khung chon / dau neo / vach can giua nam o lop RIENG tren cung — de trong
      #pvov thi chung bi anh hook, anh nguon che mat dung luc dang can nhin. */
   .pvedit{position:absolute;inset:0;z-index:6;pointer-events:none;
@@ -454,7 +438,6 @@
     text-overflow:ellipsis;white-space:nowrap}
   .trk.src .body{height:62px}
   .trk.txt .body{height:36px}
-  .trk.rem .body{height:34px}
   .trk.br  .body{height:40px}
   .trk.vo  .body{height:44px}
   .trk.mus .body{height:32px}
@@ -492,6 +475,22 @@
     transition:background .15s}
   .blk:hover::after{background:rgba(6,9,12,.26)}
   .blk.now::after{background:rgba(6,9,12,.2)}          /* playhead dang chay qua */
+
+  /* ---- O DANG DUOC MAY XU LY (che do tu dong) --------------------------
+     Server bao chi so o qua lease (`lock.scene`), SSE day ve moi 0,5 giay.
+     Mot vet sang quet ngang cham — cung nhip `work-sweep` cua nut Render va
+     clip dang tao voice, nen ba cho "may dang lam" doc ra la mot ngon ngu.
+     Khong dung opacity nhap nhay: o dang xu ly VAN phai doc duoc noi dung. */
+  .blk.working{z-index:3}
+  .blk.working::before{content:"";position:absolute;inset:0;z-index:2;
+    pointer-events:none;
+    background:linear-gradient(105deg,transparent 0%,transparent 38%,
+      rgba(169,229,251,.34) 50%,transparent 62%,transparent 100%);
+    background-size:260% 100%;animation:work-sweep 1.9s linear infinite}
+  .blk.working{box-shadow:inset 0 0 0 2px rgba(169,229,251,.72)}
+  @media (prefers-reduced-motion:reduce){
+    .blk.working::before{animation:none;background:rgba(169,229,251,.16)}
+  }
   .blk.on::after{background:rgba(255,176,31,.2);       /* dang chon */
     box-shadow:inset 0 0 0 2px var(--amber)}
   .blk.on.now::after{background:rgba(255,176,31,.12)}
@@ -657,22 +656,6 @@
   .brblk,.txblk{position:absolute;top:4px;bottom:4px;border-radius:5px;
     display:flex;align-items:center;gap:7px;padding:0 8px;cursor:grab;
     overflow:hidden}
-  .remblk{position:absolute;display:flex;align-items:center;overflow:hidden;
-    gap:6px;padding:0 19px;border:1px solid rgba(180,140,255,.52);
-    border-radius:5px;cursor:grab;background:linear-gradient(90deg,
-    rgba(164,114,255,.34),rgba(164,114,255,.13))}
-  .remblk:hover{background:linear-gradient(90deg,rgba(164,114,255,.48),
-    rgba(164,114,255,.22))}
-  .remblk.on{border-color:var(--amber);box-shadow:0 0 0 1px var(--amber);z-index:6}
-  .remblk span{font:10px/1 var(--mono);color:#e5d8ff;overflow:hidden;
-    text-overflow:ellipsis;white-space:nowrap;pointer-events:none}
-  .remblk.rt-image{border-left-color:#78c8ff}.remblk.rt-video{border-left-color:#ff965d}
-  .remblk.rt-audio{border-left-color:#4de0b0}.remblk.rt-text{border-left-color:#78e178}
-  .remgrip{position:absolute;top:0;bottom:0;width:12px;cursor:ew-resize;z-index:4}
-  .remgrip.head{left:0}.remgrip.tail{right:0}
-  .remgrip::after{content:"";position:absolute;top:4px;bottom:4px;left:5px;
-    width:2px;border-radius:2px;background:rgba(255,255,255,.38)}
-  .remgrip:hover::after{background:var(--amber);box-shadow:0 0 6px var(--amber)}
   /* O chon mau: ba duong vao cung mot gia tri — bang mau bam nhanh, o ma hex
      de dan tu cho khac, va bang mau he thong khi can tia. */
   .cf{display:flex;flex-direction:column;gap:5px}
@@ -1244,6 +1227,25 @@
     box-shadow:inset 0 0 0 1px rgba(255,255,255,.05)}
   .srcrow:hover{box-shadow:inset 0 0 0 1px rgba(169,229,251,.45)}
   .srcrow.unused{opacity:.55}
+
+  /* ---- FILE DANG DUOC GHEP VAO O DO ------------------------------------
+     Vien gradient chay quanh o. Lam bang mot lop `::before` xoay ben duoi
+     anh chu khong bang `border-image`: border-image khong bo goc theo
+     border-radius, con conic-gradient xoay thi chay muot va khong ve lai
+     layout. `unused` bi mo di .55 — file dang duoc ghep thi khong mo. */
+  @keyframes srcspin{to{transform:rotate(1turn)}}
+  .srcrow.working{opacity:1;overflow:visible;box-shadow:none}
+  .srcrow.working::before{content:"";position:absolute;z-index:0;
+    inset:-2px;border-radius:10px;pointer-events:none;
+    background:conic-gradient(from 0turn,#a9e5fb,#f2b63f,#ff8a36,#a9e5fb);
+    animation:srcspin 1.6s linear infinite}
+  .srcrow.working::after{content:"";position:absolute;z-index:0;inset:0;
+    border-radius:8px;background:#1e2126;pointer-events:none}
+  .srcrow.working .srcthumb,.srcrow.working .srckind,
+  .srcrow.working .srcuse,.srcrow.working .srcdel{position:relative;z-index:1}
+  @media (prefers-reduced-motion:reduce){
+    .srcrow.working::before{animation:none}
+  }
   .srcrow.unused:hover{opacity:1}
   .srcthumb{display:block;width:100%;height:100%;object-fit:cover;
     background:#0c0e11 center/cover no-repeat}
@@ -1427,17 +1429,14 @@
   .grip::before{background:var(--ice)}
   .grip:hover::before{box-shadow:0 0 8px var(--ice)}
   .dropline.on{background:var(--ice);box-shadow:0 0 9px var(--ice)}
-  .blk,.hkblk,.ngblk,.bgblk,.brblk,.txblk,.remblk,.voblk,.musblk{border-radius:7px}
+  .blk,.hkblk,.ngblk,.bgblk,.brblk,.txblk,.voblk,.musblk{border-radius:7px}
   .blk.on::after{background:rgba(169,229,251,.12);box-shadow:inset 0 0 0 2px var(--ice)}
-  .hkblk.on,.ngblk.on,.brblk.on,.txblk.on,.remblk.on,.voblk.on,.musblk.on{
+  .hkblk.on,.ngblk.on,.brblk.on,.txblk.on,.voblk.on,.musblk.on{
     border-color:var(--ice);box-shadow:0 0 0 1px var(--ice),0 0 14px rgba(169,229,251,.08)}
   .selband{border-color:var(--ice);background:rgba(169,229,251,.12)}
   .addbtn:hover{border-color:var(--ice);color:var(--ice)}
   .blkdel{background:#e6535b;border-radius:6px}
   .blkdel:hover{background:#ff626a}
-  #p-deck .reminsp .remsrc>div{display:flex;gap:6px;min-width:0}
-  #p-deck .reminsp .remsrc input{flex:1;min-width:0}
-  #p-deck .reminsp .remsrc button{flex:0 0 34px;width:34px;padding:0}
 
   /* Inputs, popup va thong bao cung chung ngon ngu graphite / ice. */
   button{border-radius:10px}
@@ -1889,26 +1888,6 @@
      cao 102px thi ca danh sach dai gap ba. Gio anh dong chi hien khi ro chuot
      vao, trong DUNG MOT the noi (#txhov) — mot animation chay tai mot thoi
      diem, va anh cung chi tai ve khi that su can nhin. */
-  /* Thu vien element: o mang ANH XEM TRUOC that cua element (remotion.media
-     phuc vu), vi ten mot minh khong noi duoc no trong the nao. Hai cot — o
-     nho hon nua thi anh 16:9 chi con vai chuc pixel, nhin khong ra gi. */
-  .elblanks{display:flex;gap:6px;margin-top:8px}
-  .elblanks button{flex:1;min-width:0;justify-content:center}
-  .ellist{flex:1;min-height:0;overflow-y:auto;padding:10px 12px 14px}
-  .elgrid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
-  .eltile{position:relative;border:1px solid var(--line);border-radius:9px;
-    overflow:hidden;background:#15181c;cursor:grab;display:block;padding:0;
-    text-align:left;color:inherit}
-  .eltile:hover{border-color:var(--ice);background:#1b2026}
-  .eltile:active{cursor:grabbing}
-  .eltile img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;
-    background:#0e1114}
-  .eltile span{display:block;padding:5px 7px 6px;font:600 10px/1.25 var(--dsp);
-    color:#cfd6dc;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  /* Dang keo mot element: vach lan cua track Remotion day len cho de tha. */
-  body.eldrag .trk.rem .body{outline:1px dashed rgba(169,229,251,.5);
-    outline-offset:-2px}
-  .trk.rem.eldrop .body{background:rgba(169,229,251,.10)}
   .txtile{display:flex;align-items:center;min-width:0;height:30px;padding:0 9px;
     border:1px solid var(--line);border-radius:9px;background:#1c1f24;
     cursor:grab;user-select:none}
@@ -2320,8 +2299,8 @@
        `pan-x pan-y`, ma mot ngon tay khong the vua keo clip vua cuon track.
        preventDefault() trong cau noi cham->chuot mot minh khong du — iOS da
        chot huong cuon ngay tu touchstart. */
-    .trk.rul .body,.grip,.blk,.hkblk,.ngblk,.bgblk,.brblk,.txblk,.remblk,
-    .remgrip,.voblk,.musblk,#pvov img,.ovbox b,#ph,#pvzoom.scene-edit{
+    .trk.rul .body,.grip,.blk,.hkblk,.ngblk,.bgblk,.brblk,.txblk,
+    .voblk,.musblk,#pvov img,.ovbox b,#ph,#pvzoom.scene-edit{
       touch-action:none}
 
     /* ---- nua duoi, phan tren: timeline */
@@ -2582,3 +2561,113 @@ body.autovideo #navgo{background:#1f6f4a;border-color:#2c8f61}
   border-color:rgba(74,222,128,.35)}
 .homeaction.homevideo:hover:not(:disabled){background:#1f6f4a;
   border-color:transparent;color:#fff;transform:scale(1.05)}
+
+/* Timeline studio: readable scenes, narration context, and real source arrivals. */
+@media(min-width:821px){
+  .deck{grid-template-rows:minmax(180px,1fr) minmax(280px,var(--timeline-height,460px))}
+  .editor-top{grid-template-columns:240px minmax(290px,1fr) minmax(280px,330px)}
+  .timeline-panel{position:relative;padding-top:15px}
+  .trk.src:not(.compact) .body{height:94px}
+  .trk.src:not(.compact)>.lab{min-height:94px}
+}
+#timelineResize{position:absolute;top:0;left:25%;right:25%;height:12px;display:grid;
+  place-items:center;cursor:row-resize;touch-action:none;z-index:30}
+#timelineResize i{width:48px;height:3px;background:#56616c;border-radius:8px}
+#timelineResize:hover i,#timelineResize:focus-visible i{background:#a9e5fb;width:72px}
+.timeline-contextbar{display:flex;align-items:center;gap:8px;min-height:34px;margin-bottom:6px;
+  font-size:11px;color:#adb7c4}
+.timeline-contextbar>span{margin-right:auto}
+.timeline-contextbar button{font:inherit;padding:5px 9px;border:1px solid #39434e;border-radius:6px;background:#222a32;color:#e4edf3}
+.timeline-contextbar button[aria-pressed="true"]{border-color:#538391;color:#b9f1fc;background:#20353a}
+.timeline-contextbar button:disabled{opacity:.5}
+#timelineSummary{letter-spacing:0!important;font:11px/1.3 var(--dsp)!important;text-transform:none!important;
+  max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.timeline-title{min-width:100px}
+.trk>.lab b{font-size:10px;letter-spacing:.04em;color:#b6c1cd}
+.labtools .lk:not(.on),.labtools .fold{opacity:.65}
+.trk.compact .body{min-height:18px}
+body.small-scenes .trk.src:not(.compact) .body{height:50px}
+body.small-scenes .trk.src:not(.compact)>.lab{min-height:50px}
+body.small-scenes .scene-claim,body.small-scenes .scene-status{display:none}
+.blk::after{background:linear-gradient(180deg,#070b1233 0%,transparent 30%,#070b12e8 100%)}
+.blk b{font-size:11px;padding:2px 4px;background:#101823c9;border-radius:4px}
+.blk i{font-size:10px;bottom:5px}
+.scene-claim{position:absolute;left:6px;right:5px;bottom:20px;z-index:2;color:#f6f9fc;
+  font:11px/1.3 var(--dsp);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;pointer-events:none}
+.scene-status{position:absolute;right:3px;top:4px;z-index:2;max-width:calc(100% - 29px);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 4px;border-radius:4px;font:9px/1.3 var(--dsp)}
+.scene-status.ready{display:none}
+.scene-status.review,.scene-context .review{color:#ffda96;background:#5c411be6}
+.scene-status.repeat,.scene-context .repeat{color:#e4d3ff;background:#43305be6}
+.scene-status.missing,.scene-context .missing{color:#ffb4b4;background:#542b31}
+.scene-context .ready{color:#a6e4d4}
+.blk.need{background:#16232d!important;border:1px dashed #526b7c}
+.blk.need .needlbl{font:10px/1.3 var(--dsp);top:24px;color:#bdcfdb}
+.blk.working::before{background:linear-gradient(110deg,transparent 10%,#9eeaff33 45%,transparent 80%);animation:scene-scan 1.25s linear infinite}
+.blk.working .needlbl{color:#c9f4ff}
+.blk.working .needlbl::before{content:'';display:inline-block;width:9px;height:9px;margin-right:5px;
+  border:2px solid #6e9baa;border-top-color:#d3f7ff;border-radius:50%;animation:scene-spin .8s linear infinite}
+@keyframes scene-spin{to{transform:rotate(360deg)}}
+@keyframes scene-scan{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+.scene-filmstrip{position:absolute;inset:0;display:flex;overflow:hidden}
+.blk .scene-filmstrip video{position:static;min-width:0;flex:1 1 0;width:0;height:100%;object-fit:cover}
+.voice-boundary{position:absolute;width:1px;background:#c6f5e08c;pointer-events:none;z-index:2}
+.scene-context{border:1px solid #3a4654;background:#202a34;border-radius:10px;padding:12px;margin-bottom:8px}
+.scene-context header,.scene-context footer{display:flex;justify-content:space-between;gap:8px;align-items:center}
+.scene-context header strong{font-size:14px;color:#eff6fc}.scene-context header span{font-size:10px;color:#9bb5c4}
+.scene-context p{font:13px/1.5 var(--dsp);color:#e1eaf2;margin:10px 0;max-height:96px;overflow:auto}
+.scene-context footer{font-size:10px;color:#b0becc}.scene-context footer>span:first-child{padding:3px 5px;border-radius:4px}
+.scene-context small{display:block;font-size:10px;color:#879baa;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:8px}
+.source-filters{display:flex;gap:5px;padding:6px 0}.source-filters input{width:55%;min-width:0}
+.source-filters select{width:45%;min-width:0}.source-filters input,.source-filters select{height:30px!important;font-size:11px!important;padding:4px!important}
+.srclist{grid-template-columns:repeat(auto-fill,minmax(62px,1fr))!important;min-height:70px}
+.srcrow.selected{box-shadow:0 0 0 2px #a9e5fb}.srcrow{cursor:pointer}
+.source-preview{flex-shrink:0;border-top:1px solid #34404b;padding-top:7px;max-height:160px;overflow:auto}
+.source-preview>img,.source-preview>video{display:block;width:100%;height:70px;object-fit:contain;background:#0a0f14;border-radius:6px}
+.source-preview p{font:10px/1.4 var(--dsp);color:#b8c7d3;margin:5px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.source-preview>div{display:flex;gap:5px}.source-preview button{flex:1;font:11px/1.3 var(--dsp);padding:5px;border:1px solid #4b6878;border-radius:5px;background:#243943;color:#daf5fc}
+.source-preview button:disabled{opacity:.4;cursor:default}
+.source-flight{position:fixed;z-index:1800;pointer-events:none;overflow:hidden;transform-origin:top left;
+  border:2px solid #b9f4ff;border-radius:8px;background:#274655;box-shadow:0 10px 36px #0009,0 0 16px #9eddef66}
+.source-flight img,.source-flight video{width:100%;height:100%;object-fit:cover}
+body.automation-locked :is(.sourcecol,.tracks){filter:none;opacity:1}
+.automation-marker[data-area="timeline"]{top:auto!important;bottom:12px;max-width:300px}
+.timeline-panel .hintbar{margin:0 0 5px;padding:4px 8px;font-size:10px}
+.timeline-panel .hintbar button{height:24px}
+#sceneacts{border-left:1px solid #465361;padding-left:7px;gap:4px}
+#sceneacts::before{content:'CẮT';font:9px var(--dsp);color:#b1c6d1;align-self:center;margin-right:3px}
+#sceneacts:empty::before{display:none}
+@media(max-width:820px){
+  #timelineResize{display:none}.timeline-contextbar>span{display:none}
+  .timeline-contextbar{gap:4px;min-height:30px}.timeline-contextbar button{font-size:10px;padding:4px}
+  .trk.src:not(.compact) .body{height:80px}.scene-context{padding:8px}
+}
+@media(prefers-reduced-motion:reduce){
+  .blk.working::before,.blk.working .needlbl::before{animation:none}
+}
+.blk.narrow .scene-claim{display:none}
+.blk.narrow .scene-status{width:8px;height:8px;padding:0;font-size:0;max-width:8px;border-radius:50%}
+.blk.narrow .scene-status.repeat{background:#bd97f0}.blk.narrow .scene-status.review{background:#f6bd61}
+.source-preview{position:fixed;left:270px;top:65px;width:270px;max-height:340px;padding:12px;z-index:1100;
+  border:1px solid #526875;border-radius:12px;background:#18242ff5;box-shadow:0 15px 50px #0009}
+.source-preview[hidden]{display:none}.source-preview header{display:flex;justify-content:space-between;align-items:center;color:#dbeaf2;font-size:12px;margin-bottom:8px}
+.source-preview header button{flex:0;width:25px;font-size:18px;border:0;padding:0;background:none}
+.source-preview>img,.source-preview>video{height:145px}
+body.home-open .source-preview{display:none}
+@media(max-width:700px){.source-preview{left:12px;right:12px;top:auto;bottom:12px;width:auto}}
+.blk.need .needlbl{left:6px;right:6px;top:27px;transform:none;text-align:left;white-space:normal;max-height:30px;overflow:hidden}
+.blk.need.narrow .needlbl{font-size:9px}
+.timeline-title{max-width:210px;flex-shrink:1}.timeline-title b{flex-shrink:0}
+@media(max-height:760px) and (min-width:821px){.timeline-title{max-width:190px}}
+/* Keep the contextual inspector from taking the timeline's space on phones. */
+@media(max-width:700px){
+  body.project-open .deck{grid-template-rows:minmax(0,36%) minmax(200px,1fr) 160px}
+  .inspectorcol{height:160px;max-height:160px;overflow:auto}
+  .scene-context{min-width:220px;max-width:260px;margin:0}
+  .scene-context header strong{font-size:12px}.scene-context p{font-size:11px;line-height:1.4;max-height:48px;margin:5px 0}
+  .scene-context small{display:none}.scene-context footer{font-size:9px}
+}
+@media(min-width:821px) and (max-width:1050px){
+  .editor-top{display:grid;grid-template-columns:180px minmax(200px,1fr) 250px;gap:8px}
+}
+@media(max-width:700px){.timeline-panel .hintbar{display:none!important}}

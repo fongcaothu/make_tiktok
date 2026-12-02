@@ -1,20 +1,15 @@
 # Phân tích video đối thủ — khuôn chung
 
-> Dùng cho **bất kỳ video nào của bất kỳ kênh nào**. Không gắn với một kênh cụ thể.
->
-> Việc này khác với `.agents/skills/competitor-video/SKILL.md`: file đó nói **hệ
-> thống tái biên tập** một video đối thủ thành clip của mình (tải → nghe → TTS →
-> cắt lại footage). Còn đây là **cách nghiên cứu để học**, kết quả là một bản
-> phân tích cho người đọc, không phải một project render.
+Dùng cho bất kỳ video nào của bất kỳ kênh nào. Khác với
+`.agents/skills/competitor-video/SKILL.md` (tái biên tập video đối thủ thành
+clip của mình): đây là cách **nghiên cứu để học**, kết quả là một bản phân tích,
+không phải project render.
 
-Ví dụ đã điền đầy đủ: [`examples/kosocho-2026-08-31.md`](examples/kosocho-2026-08-31.md).
-
----
+Ví dụ đã điền đủ: [`examples/kosocho-2026-08-31.md`](examples/kosocho-2026-08-31.md).
 
 ## Thu dữ liệu trước, nhận định sau
 
-Chạy đúng thứ tự này rồi mới viết nhận xét — viết trước rồi đi tìm số để chống
-lưng là cách nhanh nhất để tự lừa mình:
+Thu đủ rồi mới viết nhận xét:
 
 ```bash
 yt-dlp <link>                       # bản KHÔNG watermark, xem docs/automation/sources-editing.md
@@ -25,7 +20,6 @@ python3 files/ingest/video_understand.py   # tách audio · silencedetect · key
 Rồi cho model **nghe** audio và **xem** keyframe. Ghi lại chính xác đã xem
 keyframe ở những giây nào — người đọc sau phải kiểm lại được.
 
----
 
 ## Chín mục bắt buộc
 
@@ -44,7 +38,6 @@ keyframe ở những giây nào — người đọc sau phải kiểm lại đư
 Cuối bài thêm **Phụ lục — dữ liệu kỹ thuật đã thu**: đường dẫn file gốc, các
 bước đã chạy, danh sách keyframe đã xem.
 
----
 
 ## Bốn luật giữ cho bản phân tích còn dùng được
 
@@ -52,13 +45,10 @@ bước đã chạy, danh sách keyframe đã xem.
    trang video, không ước lượng bằng mắt.
 
 2. **Nói rõ chỗ đang SUY LUẬN.** Vision model trả `enough_context = false` thì
-   phải ghi ra. Bản ví dụ có đúng một dòng như vậy ở phụ lục — mối liên hệ giữa
-   hai đoạn footage là suy ra từ lời đọc, không phải nhìn thấy. Bỏ dòng đó đi
-   thì cả bài đọc như thể mọi thứ đều chắc chắn.
+   phải ghi ra.
 
 3. **Không chép nguyên si.** Mục 9 là *bài học*, không phải công thức để nhân
    bản clip của người ta. Lấy cấu trúc và nhịp, không lấy nội dung.
 
 4. **Một file cho một video, đặt tên theo `<kênh>-<ngày>.md`** trong
-   `examples/`. Đừng gộp nhiều video vào một file: mỗi bài phân tích có bộ số
-   riêng, gộp lại là không đối chiếu được với cái gì nữa.
+   `docs/automation/examples/`. Không gộp nhiều video vào một file.

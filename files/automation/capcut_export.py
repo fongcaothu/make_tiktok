@@ -509,12 +509,6 @@ def _library(folder: Path, scan: dict, entries, plan=None):
         for row in entries.get(key) or []: paths.add(row["path"])
     for key in ("hook", "nguon", "bg"):
         if entries.get(key): paths.add(entries[key]["path"])
-    # Remotion chua co object timeline tuong duong on dinh trong CapCut, nhung
-    # media local cua layer van phai co trong Library de nguoi dung keo lai.
-    rem = (plan or {}).get("remotion") or {}
-    for row in rem.get("layers") or []:
-        path = _resolve(folder, row.get("src")) if isinstance(row, dict) else None
-        if path: paths.add(path)
     return sorted(paths, key=lambda p: (p.suffix.lower(), p.name.lower()))
 
 
@@ -738,9 +732,6 @@ def export_project(folder: Path, plan: dict, scan: dict, text_plan=None,
     _register(root, meta, doc, dest)
     was_running = _open_capcut() if open_app else False
     warnings = []
-    rem = plan.get("remotion") or {}
-    if rem.get("layers") and not ((plan.get("layers") or {}).get("remotion") or {}).get("off"):
-        warnings.append("Media Remotion đã vào Library nhưng clip Remotion chưa đặt lên timeline CapCut.")
     return {"ok": True, "created": True, "draft_id": draft_id,
             "name": name, "path": str(dest),
             "restart_required": was_running,

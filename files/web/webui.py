@@ -27,10 +27,12 @@ import re
 import secrets
 import signal
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import concurrent.futures as cf
 import time
 import unicodedata
 import uuid
@@ -49,7 +51,9 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 # khong con phang trong files/ nua. Dat ca ba len sys.path de import van goi
 # bang ten tran nhu cu — doi sang package se phai sua hang tram cho goi cheo.
 FILES_DIR = Path(__file__).resolve().parents[1]
-for _role in ("engine", "ingest", "automation"):
+# web/ cung phai co: test nap file nay bang spec_from_file_location, luc do
+# thu muc cua no KHONG tu len sys.path, ma voice_tone.py nam o day.
+for _role in ("web", "engine", "ingest", "automation"):
     sys.path.insert(0, str(FILES_DIR / _role))
 import article as ART                                          # noqa: E402
 import facebook_import as FBI                                  # noqa: E402
@@ -60,6 +64,7 @@ import scene_sourcer as SS                                    # noqa: E402
 import video_planner as VPL                                   # noqa: E402
 import visual_planner as VP                                    # noqa: E402
 import logo_check as LC                                       # noqa: E402
+import image_relevance as IREL                            # noqa: E402
 import capcut_export as CAPCUT                                # noqa: E402
 from tiktok_publisher import PublisherStore                    # noqa: E402
 
@@ -67,7 +72,6 @@ HOME = Path.home().resolve()
 SCENE_RE = re.compile(r"\[xong\s+(\d+)/(\d+)\]")
 PLAN_RE = re.compile(r"\|\s*(\d+)\s*canh")
 ENC_RE = re.compile(r"\[encode\s+(\d+)%\]")
-REMOTION_PROGRESS_RE = re.compile(r"\b(Rendered|Encoded)\s+(\d+)/(\d+)\b")
 
 JOBS = {}
 JOBS_LOCK = threading.Lock()
@@ -75,10 +79,12 @@ MISSING = object()       # phan biet "khong gui truong" voi "gui null de xoa"
 AUTOMATION_LOCK_FILE = ".automation-lock.json"
 AUTOMATION_LOCK_TTL = 45
 AUTOMATION_LOCKS_LOCK = threading.Lock()
-# Moi flow tao voice TU LINK (bai bao/Facebook/video doi thu) dung cung mot
-# preset. Khong roi ve "default" ngam de sau nay preset mac dinh doi ma flow
-# link lai doi giong theo.
-LINK_TTS_PROFILE = "vieneu:Nam Thanh"
+# Giong chinh cua he thong (2026-09-27: "Giong nu thanh thot" kem hau ky
+# HIGH_CLEAR_AF ben duoi; truoc do mot luc la Vivibe). Moi flow tao voice TU LINK (bai bao/
+# Facebook/video doi thu) dung dung preset nay, va resolve_profile() roi ve no
+# khi gap giong la. Khong roi ve "default" ngam de sau nay preset mac dinh cua
+# VieNeu doi ma flow link lai doi giong theo. app.js giu MAIN_VOICE cung tri.
+LINK_TTS_PROFILE = "vieneu:Giọng nữ thánh thót"
 COMPETITOR_TTS_SPEED = 1.2
 
 
@@ -107,6 +113,9 @@ def automation_lock_write(folder, data):
     os.replace(tmp, p)
 
 
+MISSING_SCENE = object()
+
+
 def automation_lock_public(folder):
     d = automation_lock_state(folder)
     if not d:
@@ -114,7 +123,14 @@ def automation_lock_public(folder):
     return {"locked": True, "job_id": d.get("job_id", ""),
             "stage": d.get("stage", "Hệ thống đang tự động dựng video"),
             "area": d.get("area", "timeline"),
-            "progress": int(d.get("progress") or 0)}
+            "progress": int(d.get("progress") or 0),
+            # DANH SACH chi so canh dang duoc xu ly — bo tim chay 4 luong
+            # song song nen nhieu o sang cung luc. Ban dung ve animation
+            # loading tren dung nhung o nay.
+            "scenes": [int(x) for x in (d.get("scenes") or [])],
+            # Ten file source dang duoc ghep vao cac o do. Kho Source ve vien
+            # gradient chay quanh dung nhung o nay.
+            "assets": [str(x) for x in (d.get("assets") or []) if x]}
 
 
 def automation_lock_acquire(folder, job_id, stage, area, progress):
@@ -136,9 +152,17 @@ def automation_lock_acquire(folder, job_id, stage, area, progress):
     return token
 
 
-def automation_lock_beat(folder, token, stage=None, area=None, progress=None):
-    """Gia han heartbeat + cap nhat stage/area/progress. Tra False neu lease
-    khong con la cua token nay (da het han / bi thay) — goi ben can cuoc han."""
+def automation_lock_beat(folder, token, stage=None, area=None, progress=None,
+                         scenes=MISSING_SCENE, assets=MISSING_SCENE):
+    """Gia han heartbeat + cap nhat stage/area/progress/scene. Tra False neu
+    lease khong con la cua token nay (da het han / bi thay).
+
+    `scenes`/`assets` la danh sach o dang xu ly va file dang duoc ghep vao
+    chung; truyen `None` hoac `[]` de xoa dau. Dung sentinel chu khong dung
+    None lam "khong doi": bo dau la mot thao tac that, xay ra moi khi mot canh
+    xong — con `lock_loop()` beat moi 3 giay chi de gia han va khong duoc
+    dung tat animation.
+    """
     with AUTOMATION_LOCKS_LOCK:
         d = automation_lock_state(folder)
         if not d or not token or not secrets.compare_digest(
@@ -151,6 +175,10 @@ def automation_lock_beat(folder, token, stage=None, area=None, progress=None):
             d["area"] = str(area)
         if progress is not None:
             d["progress"] = max(0, min(100, int(progress)))
+        if scenes is not MISSING_SCENE:
+            d["scenes"] = sorted({max(0, int(x)) for x in (scenes or [])})
+        if assets is not MISSING_SCENE:
+            d["assets"] = [str(x) for x in (assets or []) if x]
         automation_lock_write(folder, d)
         return True
 
@@ -183,36 +211,6 @@ def project_revision(folder):
         except OSError:
             pass
     return str(abs(hash(tuple(vals))))
-
-# Remotion la engine TUY CHON. Tuyet doi khong import bridge o day: V1 phai
-# khoi dong nhu cu va chi danh thuc Node/Remotion sau khi nguoi dung bam khoi
-# tao layer Remotion trong workspace.
-# Bo "audio": giong doc va nhac da co track rieng, them mot duong tieng thu ba
-# chi lam nguoi dung phai nho no nam o dau.
-REMOTION_TYPES = {"image", "video", "text", "element"}
-# Preset chuyen dong cua clip Remotion. Ban khai GOC la union `MotionName` trong
-# remotion-v2/src/types.ts — day chi la ban sao de kiem manifest gui len va de
-# do danh sach cho o chon tren ban dung. Hai ben lech nhau thi
-# test_remotion_workspace.py bao ngay; dung sap xep lai, thu tu nay chinh la
-# thu tu hien trong o chon.
-REMOTION_MOTIONS = (
-    "none", "fade",
-    "slide-up", "slide-down", "slide-left", "slide-right",
-    "zoom-in", "zoom-out",
-    "pop", "bounce-up", "rotate-in", "flip-x", "flip-y", "blur-in",
-)
-# Nhan tieng Viet, dung nep cua TRANS_LBL / MOTION_LBL: engine chi biet khoa,
-# nguoi dung chi doc nhan. Preset nao chua co nhan thi hien nguyen khoa.
-REMOTION_MOTION_LBL = {
-    "none": "Không", "fade": "Mờ dần vào",
-    "slide-up": "Trượt lên", "slide-down": "Trượt xuống",
-    "slide-left": "Trượt sang trái", "slide-right": "Trượt sang phải",
-    "zoom-in": "Phóng to dần", "zoom-out": "Thu nhỏ dần",
-    "pop": "Bật ra (nhún)", "bounce-up": "Nảy lên (nhún)",
-    "rotate-in": "Xoay vào (nhún)",
-    "flip-x": "Lật trên–dưới", "flip-y": "Lật trái–phải",
-    "blur-in": "Nét dần",
-}
 
 # VieNeu chay ONNX CPU nhung moi tien trinh van nap mot bo model lon. V1 la
 # server duy nhat, vi vay lock trong tien trinh la du de xep hang cac job TTS.
@@ -340,6 +338,19 @@ def hook_gradient(bo=None):
     except (KeyError, TypeError, ValueError):
         return None
     return (top, bot) if 0 < top < bot else None
+
+
+def lan_ip():
+    """IP cua may trong mang LAN. Khong gui goi tin nao — chi hoi he dieu hanh
+    xem se di ra bang card nao."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))
+        return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        s.close()
 
 
 def hook_status():
@@ -1782,7 +1793,8 @@ def smart_source_target(folder, voice_total, current=0):
 
 
 def auto_sources(folder, q, voice_total=0, when=None, strict_recent=False,
-                 min_new=0, scene_claim="", shot=None, exact_need=False):
+                 min_new=0, scene_claim="", shot=None, exact_need=False,
+                 claimed=None):
     """Tim anh theo claim; `min_new` cho phep moi claim lay it nhat mot tam.
 
     `scene_claim` la cau voice cua dung canh dang can hinh. No lam hai viec,
@@ -1794,6 +1806,12 @@ def auto_sources(folder, q, voice_total=0, when=None, strict_recent=False,
     `shot` la don dat hang cua MOT canh (xem scene_sourcer.plan_shots): no
     mang `must`/`forbid` — cong loc CHU DE cua rieng canh do, cong them vao
     `_rel`. Khong co `shot` thi ham chay y het nhu truoc.
+
+    `claimed` la kho chong trung DUNG CHUNG giua cac luong khi
+    `scene_sources()` chay nhieu canh song song:
+    `{"lock": Lock, "sig": set, "vh": list}`. Moi lan goi tu doc kho cua rieng
+    folder o dau ham, nen hai luong chay cung luc khong thay anh cua nhau — va
+    ket qua la hai canh cung mot tam. Kho nay vieng lai cho do.
 
     `exact_need=True` chot so anh can tai dung bang `min_new`. Duong tim theo
     tung canh goi ham nay MOT LAN CHO MOI CANH, nen no chi duoc lay dung mot
@@ -1818,80 +1836,328 @@ def auto_sources(folder, q, voice_total=0, when=None, strict_recent=False,
         except OSError:
             pass
 
-    found = find_sources(q, n=min(40, max(16, need * 5)), when=when,
-                         claim=scene_claim)
-    candidates = found.get("images") or []
-    added, skipped = [], 0
+    # Ba vong tim, moi vong NOI CONG CHU them mot bac — nhung GIU NGUYEN
+    # nguong vision o ca ba. Anh khong khop cau loi doc thi khong duoc nhan,
+    # du co tim bao nhieu vong.
+    #
+    # (2026-09-05) Vi sao vong 2-3 duoc bo `SS.accept()` va `media_topic_ok()`:
+    # do tren bai BYD Dolphin 2026, 12/12 canh do khong tim duoc anh nao va
+    # cong vision KHONG duoc goi lay mot lan — khong ung vien nao song sot qua
+    # cong CHU de den duoc cong ANH. Hai cong chu do von duoc siet chat chinh
+    # vi truoc day khong co gi kiem pixel; gio da co, giu nguyen do siet o moi
+    # vong chi la de nguyen buc tuong chan het duong vao.
+    #
+    # `strict` = con chay hai cong chu do hay khong. `_rel` van giu o ca ba
+    # vong nhu mot bo loc tho, va cong ANH thi khong bao gio duoc nới.
+    soft = 0.15 if strict_recent else 0.25
+    rounds = [(q, soft, True)]
+    if shot:
+        alt = " ".join(str(shot.get("query_en") or shot.get("subject") or "").split())
+        if alt and alt.lower() != str(q or "").lower():
+            rounds.append((alt, soft, False))
+    rounds.append((q, 0.10, False))
+
+    added, skipped, label = [], 0, None
+    vision_on = IREL.available()
+    cut = []            # (ten anh bi loai, diem, ly do) — de bao ra
     tmp = Path(tempfile.mkdtemp(prefix="autosrc_"))
     try:
-        for i, it in enumerate(candidates):
+        seen_url = set()
+        for rq, min_rel, strict in rounds:
             if len(added) >= need:
                 break
-            if not media_is_recent(it, when, strict_recent):
-                skipped += 1
-                continue
-            if not media_topic_ok(it, q):
-                skipped += 1
-                continue
-            # Cong loc cua RIENG canh nay: `must` chan anh dung chu de bai
-            # nhung sai canh, `forbid` chan sai loai anh (hoat hinh, clipart).
-            # Doc ca `page` vi tieu de ket qua anh thuong ngan toi mot hai tu,
-            # con duong dan bai thi mang nguyen slug tieu de bai bao.
-            if shot:
-                ok, why = SS.accept(
-                    " ".join([str(it.get("title") or ""),
-                              str(it.get("page") or "")]), shot)
-                if not ok:
+            found = find_sources(rq, n=min(40, max(16, need * 5)), when=when,
+                                 claim=scene_claim)
+            label = label or found.get("label")
+            candidates = found.get("images") or []
+            # Cham theo LO chu khong tung tam: mot lan goi hermes mat ~17s bat
+            # ke so anh, nen 6 anh mot lo re hon 6 lan goi gap sau. Ung vien
+            # qua duoc moi cong RE thi nam cho o `pending`, day du lo (hoac
+            # het ung vien) moi hoi vision mot the.
+            pending = []
+
+            def flush():
+                """Cham `pending`, dat anh dat nguong vao kho Source."""
+                nonlocal skipped
+                if not pending:
+                    return
+                verdicts = ([None] * len(pending) if not vision_on else
+                            IREL.score_batch([x["raw"] for x in pending],
+                                             scene_claim, shot))
+                for cand, verdict in zip(pending, verdicts):
+                    if len(added) >= need:
+                        break
+                    if not IREL.keep(verdict):
+                        skipped += 1
+                        cut.append({"title": cand["note"][:80],
+                                    "score": int(verdict.get("score") or 0),
+                                    "why": verdict.get("why") or ""})
+                        continue
+                    if claimed is not None:
+                        with claimed["lock"]:
+                            duplicate = cand["sig"] in claimed["sig"] or (
+                                cand["vh"] is not None and any(bit_count(cand["vh"] ^ old) <= 7 for old in claimed["vh"]))
+                            if duplicate:
+                                skipped += 1
+                                continue
+                            claimed["sig"].add(cand["sig"])
+                            if cand["vh"] is not None:
+                                claimed["vh"].append(cand["vh"])
+                    elif cand["sig"] in exact or (cand["vh"] is not None and any(bit_count(cand["vh"] ^ old) <= 7 for old in hashes)):
+                        skipped += 1
+                        continue
+                    out = place_file(folder, cand["stem"] + cand["ext"],
+                                     "src", cand["raw"], tmp)
+                    # Ten file anh tai ve do may dat, nen chu thich la thu duy
+                    # nhat noi duoc "tam nay chup gi". Kem cau voice vao thi bo
+                    # ghep anh con biet no duoc tai CHO canh nao.
+                    alt_note(folder, [(out["name"], cand["note"])])
+                    added.append(out["name"])
+                    exact.add(cand["sig"])
+                    if cand["vh"] is not None:
+                        hashes.append(cand["vh"])
+                pending.clear()
+
+            for i, it in enumerate(candidates):
+                if len(added) >= need:
+                    break
+                url = str(it.get("url") or "")
+                if url in seen_url:
+                    continue
+                seen_url.add(url)
+                if not media_is_recent(it, when, strict_recent):
                     skipped += 1
                     continue
-            if int(it.get("w") or 0) and int(it.get("h") or 0) \
-                    and min(int(it["w"]), int(it["h"])) < 420:
-                skipped += 1
-                continue
-            # Da xac minh cung nam bai thi cho nguong tu khoa mem hon mot
-            # chut: ten bai anh co the ngan, nhung van hon han anh dung doi
-            # bong ma thuoc mua giai 2024. Ket qua khong co nam van can 0.25.
-            min_rel = 0.15 if strict_recent else 0.25
-            if float(it.get("_rel") or 0) < min_rel:
-                skipped += 1
-                continue
-            try:
-                data, ext, got = fetch_media(it.get("url") or "",
-                                             it.get("page") or "")
-                w, h = ART.img_size(data)
-                if not w or not h or min(w, h) < 420:
+                if strict and not media_topic_ok(it, rq):
                     skipped += 1
                     continue
-                sig = hashlib.sha256(data).digest()
-                if sig in exact:
+                # Cong loc cua RIENG canh nay: `must` chan anh dung chu de bai
+                # nhung sai canh, `forbid` chan sai loai anh (hoat hinh,
+                # clipart). Doc ca `page` vi tieu de ket qua anh thuong ngan
+                # toi mot hai tu, con duong dan bai thi mang nguyen slug tieu
+                # de bai bao.
+                if shot and strict:
+                    ok, why = SS.accept(
+                        " ".join([str(it.get("title") or ""),
+                                  str(it.get("page") or "")]), shot)
+                    if not ok:
+                        skipped += 1
+                        continue
+                if int(it.get("w") or 0) and int(it.get("h") or 0) \
+                        and min(int(it["w"]), int(it["h"])) < 420:
                     skipped += 1
                     continue
-                raw = tmp / f"candidate-{i}{ext}"
-                raw.write_bytes(data)
-                vh = visual_hash(raw)
-                if vh is not None and any(
-                        bit_count(vh ^ old) <= 7 for old in hashes):
+                # Da xac minh cung nam bai thi cho nguong tu khoa mem hon mot
+                # chut: ten bai anh co the ngan, nhung van hon han anh dung doi
+                # bong ma thuoc mua giai 2024. Ket qua khong co nam van can 0.25.
+                if float(it.get("_rel") or 0) < min_rel:
                     skipped += 1
                     continue
-                stem = safe_stem_plain(Path(urlparse(got).path).stem) or f"source-{i+1}"
-                out = place_file(folder, stem + ext, "src", raw, tmp)
-                # Ten file anh tai ve do may dat, nen chu thich la thu duy nhat
-                # noi duoc "tam nay chup gi". Kem cau voice vao thi bo ghep anh
-                # con biet no duoc tai CHO canh nao.
-                note = " · ".join(x for x in (it.get("title") or q,
-                                              scene_claim) if x)[:300]
-                alt_note(folder, [(out["name"], note)])
-                added.append(out["name"])
-                exact.add(sig)
-                if vh is not None:
-                    hashes.append(vh)
-            except Exception:
-                skipped += 1
+                try:
+                    data, ext, got = fetch_media(it.get("url") or "",
+                                                 it.get("page") or "")
+                    w, h = ART.img_size(data)
+                    if not w or not h or min(w, h) < 420:
+                        skipped += 1
+                        continue
+                    sig = hashlib.sha256(data).digest()
+                    if sig in exact:
+                        skipped += 1
+                        continue
+                    if claimed is not None:
+                        with claimed["lock"]:
+                            if sig in claimed["sig"]:
+                                skipped += 1
+                                continue
+                    raw = tmp / f"candidate-{len(seen_url)}-{i}{ext}"
+                    raw.write_bytes(data)
+                    vh = visual_hash(raw)
+                    if vh is not None and any(
+                            bit_count(vh ^ old) <= 7 for old in hashes):
+                        skipped += 1
+                        continue
+                    if claimed is not None and vh is not None:
+                        with claimed["lock"]:
+                            if any(bit_count(vh ^ old) <= 7
+                                   for old in claimed["vh"]):
+                                skipped += 1
+                                continue
+                    stem = (safe_stem_plain(Path(urlparse(got).path).stem)
+                            or f"source-{len(added) + len(pending) + 1}")
+                    note = " · ".join(x for x in (it.get("title") or rq,
+                                                  scene_claim) if x)[:300]
+                    pending.append({"raw": raw, "ext": ext, "stem": stem,
+                                    "note": note, "sig": sig, "vh": vh})
+                    # Anh trong `pending` chua duoc tinh vao `hashes`/`exact`,
+                    # nen day lo di som de hai tam gan giong trong cung mot lo
+                    # khong cung lot.
+                    if len(pending) >= IREL.BATCH:
+                        flush()
+                except Exception:
+                    skipped += 1
+            flush()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    return {"added": added, "target": target,
-            "total": len(sources) + len(added), "skipped": skipped,
-            "query": q, "engine": found.get("label")}
+    out = {"added": added, "target": target,
+           "total": len(sources) + len(added), "skipped": skipped,
+           "query": q, "engine": label,
+           "vision": "on" if vision_on else "off"}
+    if cut:
+        out["vision_cut"] = cut
+    if not vision_on:
+        # Bao ra chu khong nhan bua trong im lang: khong co hermes thi bo loc
+        # anh khong chay, va ket qua chi con dua vao tieu de nhu truoc.
+        out["warn"] = ("Khong goi duoc hermes vision — anh chi duoc loc theo "
+                       "tieu de, co the lot anh khong lien quan.")
+    return out
+
+
+# ---- clip that cua su kien, khong chi anh tinh -------------------------
+# Ban dung tu dong truoc day chi tai ANH. Ket qua la mot chuoi anh tinh co
+# chuyen dong Ken Burns — dung ky thuat, nhung mot tin giao thong ma khong co
+# lay mot giay hinh dong nao thi nguoi xem luot qua.
+#
+# Duong dua video vao timeline DA CO SAN va da chay: `video_blocks()` (buoc 7)
+# giao vai tro A/B/C cho tung clip trong kho Source. Cai thieu la KHONG AI TAI
+# VIDEO VE: `auto_sources()` chi doc `found["images"]`, con `found["videos"]`
+# — DuckDuckGo `v.js` tra ve dung 12 ket qua moi cau tim — thi bo khong.
+#
+# Ba con so duoi day la ngan sach cua buoc nay. Chung cot de mot lan tim
+# source khong bien thanh mot lan tai vai tram MB:
+VIDEO_WANT = 3             # so clip toi da mot bai tu tai ve
+VIDEO_TRY = 6              # so ung vien toi da dam thu tai
+VIDEO_MIN_SEC = 8.0        # ngan hon the thi VPL.classify() loai ngay
+VIDEO_MAX_SEC = 1800.0     # dai hon the gan nhu chac chan la phim/livestream
+VIDEO_GRAB_SEC = 120       # chi tai 2 phut DAU — vai tro A/B/C khong can hon
+VIDEO_GRAB_MB = 160
+
+
+def clip_seconds(text):
+    """"3:20" / "1:02:03" cua DuckDuckGo -> giay. Doc khong duoc thi 0.0."""
+    parts = str(text or "").strip().split(":")
+    if not parts or len(parts) > 3:
+        return 0.0
+    total = 0.0
+    for part in parts:
+        if not part.strip().isdigit():
+            return 0.0
+        total = total * 60 + int(part)
+    return float(total)
+
+
+def grab_search_video(folder, url, cap_sec=VIDEO_GRAB_SEC, on_log=None):
+    """Tai MOT clip tim duoc ve kho Source. Tra ve duong dan file.
+
+    Khac `video_from_url()` (nut dan link cua nguoi dung) o ba cho, va ca ba
+    deu vi day la duong TU DONG — khong ai ngoi nhin no chay:
+
+    - chi lay `cap_sec` giay dau (`--download-sections`): vai tro A/B/C cua
+      `video_planner` khong bao gio dung qua ngan do, ma mot ban tin 20 phut
+      thi tai het la vai tram MB;
+    - tran dung luong cung (`--max-filesize`), tran do phan giai 1080;
+    - khong bao gio lui ve ban co watermark cua TikTok: day la source de dung
+      len hinh, khong phai clip nguoi dung tu chon.
+
+    Van di qua `ytdlp_fetch()` chu khong goi thang yt-dlp: bac thang client
+    YouTube o do la thu duy nhat cuu duoc cac clip 403 (xem chu thich cua no),
+    va o duong tu dong thi mot clip truot la mot o hinh dong bi mat.
+    """
+    say = on_log or (lambda *_: None)
+    if not ytdlp_ready():
+        raise RuntimeError("may chua co yt-dlp")
+    tmp = Path(tempfile.mkdtemp(prefix="srcvid_"))
+    job = {"log": [], "progress": 0}
+    try:
+        code, err = ytdlp_fetch(
+            job,
+            ("bv*[height<=1080][ext=mp4]+ba[ext=m4a]/"
+             "b[height<=1080][ext=mp4]/b[height<=1080]/b"),
+            ["--download-sections", f"*0-{int(cap_sec)}",
+             "--max-filesize", f"{VIDEO_GRAB_MB}M",
+             "--merge-output-format", "mp4"],
+            str(tmp / "%(title).100B.%(ext)s"), url)
+        got = [x for x in sorted(tmp.iterdir())
+               if x.is_file() and kind_of(x) == "vid"]
+        if not got:
+            raise ytdlp_err(code, err)
+        dur = probe_duration(got[0]) or 0
+        if dur < VPL.VIDEO_MIN_USE:
+            raise RuntimeError(f"clip chi dai {dur:.1f}s")
+        dest = free_name(folder,
+                         safe_src_stem(got[0].stem) + got[0].suffix.lower())
+        shutil.move(str(got[0]), dest)
+        say(f"  tai clip {dest.name} ({dur:.0f}s)")
+        return dest
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def topic_videos(folder, queries, when=None, want=VIDEO_WANT, shot=None,
+                 claim="", on_log=None):
+    """Tim va TAI VE clip that cua su kien. Tra ve ten cac file da them.
+
+    Chay TRUOC buoc tim anh cua che do tu dong: mot bai co san hai clip dung
+    su kien thi `video_blocks()` co cai de dat vao vai tro A (hook) va C
+    (doan duoi), va ban giao ra khong con la mot chuoi anh tinh.
+
+    Khong tim duoc clip nao KHONG phai loi: ham tra ve danh sach rong va buoc
+    tim anh chay tiep y nhu truoc.
+    """
+    say = on_log or (lambda *_: None)
+    want = max(0, int(want or 0))
+    if not want:
+        return []
+    folder = Path(folder)
+    added, tried, seen = [], 0, set()
+    for query in [q for q in (queries or []) if q]:
+        if len(added) >= want or tried >= VIDEO_TRY:
+            break
+        try:
+            found = find_sources(query, n=12, when=when, claim=claim)
+        except Exception as exc:
+            say(f"tim clip \"{query}\": {exc}")
+            continue
+        for it in found.get("videos") or []:
+            if len(added) >= want or tried >= VIDEO_TRY:
+                break
+            url = str(it.get("page") or it.get("url") or "")
+            if not url.startswith("http") or url in seen:
+                continue
+            seen.add(url)
+            if not media_is_recent(it, when):
+                continue
+            if not media_topic_ok(it, query):
+                continue
+            if shot:
+                ok, _why = SS.accept(" ".join([str(it.get("title") or ""),
+                                               url]), shot)
+                if not ok:
+                    continue
+            if float(it.get("_rel") or 0) < 0.2:
+                continue
+            length = clip_seconds(it.get("dur"))
+            # `dur` rong la chuyen thuong o ket qua bao Viet — luc do khong
+            # biet dai bao nhieu, cu thu; con biet ma qua ngan/qua dai thi bo,
+            # do la hai truong hop chac chan phi cong tai.
+            if length and not (VIDEO_MIN_SEC <= length <= VIDEO_MAX_SEC):
+                continue
+            tried += 1
+            try:
+                dest = grab_search_video(folder, url, on_log=say)
+            except Exception as exc:
+                say(f"  bo clip {urlparse(url).netloc}: {str(exc)[:120]}")
+                continue
+            # Hai URL cung mot clip thi khong loc o day duoc — `layout_media()`
+            # so van tay KHUNG DAU cua moi video, no bat duoc ban trung ngay
+            # truoc khi ghep canh.
+            note = " · ".join(x for x in (it.get("title") or query, claim) if x)
+            alt_note(folder, [(dest.name, note[:300])])
+            added.append(dest.name)
+    if added:
+        say(f"da tai {len(added)} clip cho bai (uu tien hinh dong)")
+    else:
+        say("khong tim duoc clip nao dung su kien — bai nay se toan anh tinh")
+    return added
 
 
 def shot_ai():
@@ -1907,8 +2173,14 @@ def shot_ai():
         sys_prompt, user_msg, temperature=.2, top_p=.9, want="json")
 
 
+# So luong tim ANH chay cung luc. Moi canh mot vong ra mang + mot lo vision;
+# chung khong dung chung gi ngoai kho source, va cho dung chung do da co
+# `claimed` giu. Bon la muc DDG con chiu duoc — cao hon thi bat dau 429.
+SCENE_WORKERS = 4
+
+
 def scene_sources(folder, claims, title="", when=None, on_log=None,
-                  use_ai=True, cap=12):
+                  use_ai=True, cap=12, on_mark=None):
     """Tim anh cho TUNG CANH dang thieu hinh — mot canh, mot don dat hang.
 
     Khac han duong cu (`automation_expand_sources` / `expandWebArticleSources`):
@@ -1943,24 +2215,69 @@ def scene_sources(folder, claims, title="", when=None, on_log=None,
     shots = SS.plan_shots(title, rows, ai=(shot_ai() if use_ai else None),
                           on_log=say)
     added, pins, missed = [], [], 0
-    for shot in shots:
+    # Cac canh doc lap nhau: moi canh mot cau tim rieng, mot vong ra mang
+    # rieng. Chay tuan tu thi pha nay la pha DAT NHAT cua ca bai — do duoc 12
+    # canh x toi 3 vong x mot lo vision ~20 giay = 10-12 phut, ma phan lon so
+    # do la de nghe cau tra loi "khong co ung vien nao".
+    active, act_lock = {}, threading.Lock()   # {chi so canh: ten file | None}
+    claimed = {"lock": threading.Lock(), "sig": set(), "vh": []}
+
+    def mark():
+        """Day CA danh sach o dang chay, khong phai mot o."""
+        if not on_mark:
+            return
+        with act_lock:
+            scene = sorted(active)
+            asset = [v for v in active.values() if v]
+        try:
+            on_mark(scene=scene, asset=asset)
+        except Exception:
+            pass
+
+    def work(shot):
+        index = int(shot.get("index") or 0)
+        with act_lock:
+            active[index] = None
+        mark()
         got = []
-        # Cau tieng Viet truoc; su kien trong nuoc gan nhu luon co anh Viet.
-        # Cau tieng Anh chi la duong lui — no hay ra anh stock, nen no phai di
-        # SAU chu khong duoc chay song song.
-        for query in (shot.get("query"), shot.get("query_en")):
-            if not query:
-                continue
-            try:
-                r = auto_sources(folder, query, when=when, min_new=1,
-                                 scene_claim=shot.get("claim") or "",
-                                 shot=shot, exact_need=True)
-            except Exception as exc:
-                say(f"  canh {shot['index']}: tim loi ({exc})")
-                continue
-            got = [str(x) for x in (r.get("added") or []) if str(x)]
+        try:
+            # Cau tieng Viet truoc; su kien trong nuoc gan nhu luon co anh
+            # Viet. Cau tieng Anh chi la duong lui — no hay ra anh stock, nen
+            # no phai di SAU chu khong duoc chay song song.
+            for query in (shot.get("query"), shot.get("query_en")):
+                if not query:
+                    continue
+                try:
+                    r = auto_sources(folder, query, when=when, min_new=1,
+                                     scene_claim=shot.get("claim") or "",
+                                     shot=shot, exact_need=True,
+                                     claimed=claimed)
+                except Exception as exc:
+                    say(f"  canh {index}: tim loi ({exc})")
+                    continue
+                got = [str(x) for x in (r.get("added") or []) if str(x)]
+                if got:
+                    break
             if got:
-                break
+                with act_lock:
+                    active[index] = got[0]
+                mark()
+        finally:
+            if not got:
+                with act_lock:
+                    active.pop(index, None)
+                mark()
+        return shot, got
+
+    with cf.ThreadPoolExecutor(max_workers=SCENE_WORKERS) as pool:
+        results = list(pool.map(work, shots))
+
+    with act_lock:
+        active.clear()
+    mark()
+    # Gom ket qua theo THU TU CANH, khong theo thu tu chay xong: log doc theo
+    # thu tu canh moi doi chieu duoc voi timeline.
+    for shot, got in sorted(results, key=lambda x: int(x[0].get("index") or 0)):
         if got:
             added += got
             pins.append({"name": got[0], "at": shot.get("at") or 0,
@@ -5022,6 +5339,7 @@ def word_keys(txt):
 # Day la diem CONG THEM, khong thay `_rel`: `_rel` van la cong loc cua
 # auto_sources() nen do chinh xac khong bi noi long, chi thu tu doi.
 CLAIM_BONUS = 0.6
+DOMAIN_BONUS = 0.45        # ket qua dinh tu cua mang xe/giao thong (xem SS)
 
 
 def rank_media(items, q, when, claim=""):
@@ -5049,6 +5367,13 @@ def rank_media(items, q, when, claim=""):
             score += 0.35 if gap <= 14 else 0.2 if gap <= 60 else \
                      0.05 if gap <= 120 else -0.2 if gap <= 365 else -0.55
         score += CLAIM_BONUS * it["_claim_rel"]
+        # Kenh chay tin xe/giao thong: mot ket qua co dinh tu cua mang do
+        # gan nhu chac chan sat bai hon mot ket qua chi trung vai tu chung.
+        # Diem CONG THEM — no doi thu tu, khong noi long `_rel`.
+        if SS.has_domain(q):
+            if SS.has_domain(" ".join([str(it.get("title") or ""),
+                                       str(it.get("page") or "")])):
+                score += DOMAIN_BONUS
         it["_score"] = round(score, 4)
         it["_rel"] = round(rel, 3)
         it["year"] = (d or old).year if (d or old) else 0
@@ -5087,6 +5412,15 @@ def media_topic_ok(item, query):
     if "asean cup" in q:
         if any(x in t for x in ("world cup", "asian cup", "u20", "u23",
                                 "doi tuyen nu", "tuyen nu")):
+            return False
+    # Cau tim thuoc mang xe/o to/giao thong ma ket qua khong dinh MOT tu nao
+    # cua mang do thi do la mot tam anh khac chu de — day la loai sai chiem
+    # gan het nhung tam "chang lien quan gi" ma nguoi dung nhin thay tren ban
+    # giao. Chi chan khi doc duoc du chu: tieu de anh cua DDG doi khi rong.
+    if SS.has_domain(q):
+        text = " ".join([str(item.get("title") or ""),
+                         str(item.get("page") or "")])
+        if len(SS.norm(text).split()) >= 3 and not SS.has_domain(text):
             return False
     return True
 
@@ -5575,7 +5909,7 @@ def scene_claims_from_timeline(cuts, tl):
     return out
 
 
-def article_scene_layout(plan, media, tl, texts=(), folder=None):
+def article_scene_layout(plan, media, tl, texts=(), folder=None, on_decision=None):
     """Cat lai track Canh chinh theo LOI DOC roi gan media theo alt ↔ loi doc.
 
     `media` la output cua job Nhap bai, `tl` la `_voice_timeline.json` (moc
@@ -5647,9 +5981,21 @@ def article_scene_layout(plan, media, tl, texts=(), folder=None):
         if near is not None and abs(near - a) <= SCENE_SAME and olds[near].get("tr"):
             c["tr"] = olds[near]["tr"]
         split.append(c)
+    for index, c in enumerate(split):
+        c["scene_id"] = "voice-%d" % index
+        c["claim"] = scene_claims[index].get("voice", "")
+        c["narration_at"] = scene_claims[index].get("at", 0)
+        c["at"] = c["narration_at"]
+    def report(index, ready=False):
+        if on_decision:
+            on_decision(index, dict(split[index]) if ready else None)
     made = max(0, len(split) - len(rows))
 
     if not clean_media:
+        for index, c in enumerate(split):
+            report(index)
+            c.update(src="", need=True, visual_quality="NEEDS_SOURCE")
+            report(index, True)
         return split, {"split": made, "matched": 0, "fallback": 0,
                         "scene_claims": scene_claims,
                         "scene_matches": scene_matches}
@@ -5671,7 +6017,15 @@ def article_scene_layout(plan, media, tl, texts=(), folder=None):
                 units.append({"narration_at": narration_at,
                               "dur": c.get("dur"), "text": said})
                 narration_at = narration_end
+            for index in range(len(split)):
+                report(index)
             decisions, qstat = MM.assign(units, assets)
+            pins = SS.pin_load(folder)
+            for index, unit in enumerate(units):
+                name = SS.pin_for(pins, unit["narration_at"])
+                asset = by_name.get(name)
+                if asset and (asset["kind"] != "video" or asset["dur"] >= float(unit["dur"])):
+                    decisions[index] = {"src": name, "in": 0, "quality": "PINNED", "confidence": 1.0}
             for index, (c, decision) in enumerate(zip(split, decisions)):
                 decision = decision if isinstance(decision, dict) else {}
                 c["src"], c["in"] = decision.get("src") or "", decision.get("in") or 0.0
@@ -5688,6 +6042,7 @@ def article_scene_layout(plan, media, tl, texts=(), folder=None):
                     "src": decision.get("src") or "",
                     "match_score": decision.get("confidence") or 0,
                     "quality": decision.get("quality") or "FAIL_SAFE"})
+                report(index, True)
             return split, {"split": made,
                            "matched": qstat["auto_pass"],
                            "fallback": qstat["needs_review"] + qstat["fail_safe"],
@@ -5708,7 +6063,8 @@ def article_scene_layout(plan, media, tl, texts=(), folder=None):
     matched = fallback = 0
     word_rows = [w for w in (words or []) if isinstance(w, dict)]
 
-    for c in split:
+    for index, c in enumerate(split):
+        report(index)
         end = at + float(c.get("dur") or 0)
         said = [str(w.get("w") or "") for w in word_rows
                 if at - 0.001 <= float(w.get("at") or 0) < end - 0.001]
@@ -5723,6 +6079,7 @@ def article_scene_layout(plan, media, tl, texts=(), folder=None):
             scene_matches.append({"index": len(scene_matches), "at": at,
                                   "dur": round(end - at, 3), "src": "",
                                   "match_score": 0.0, "quality": "FAIL_SAFE"})
+            report(index, True)
             at = end
             continue
 
@@ -5747,6 +6104,8 @@ def article_scene_layout(plan, media, tl, texts=(), folder=None):
             use[pin_pick["name"]] += 1
             prev = pin_pick["name"]
             matched += 1
+            c["visual_quality"] = "PINNED"
+            report(index, True)
             at = end
             continue
 
@@ -5791,6 +6150,7 @@ def article_scene_layout(plan, media, tl, texts=(), folder=None):
         else:
             pick = min(pool, key=lambda m: (use[m["name"]], m["order"]))
             fallback += 1
+            score = 0.0
 
         c["src"] = pick["name"]
         c["in"] = 0.0
@@ -5798,9 +6158,12 @@ def article_scene_layout(plan, media, tl, texts=(), folder=None):
         c.pop("need", None)
         scene_matches.append({"index": len(scene_matches), "at": at,
                               "dur": round(end - at, 3), "src": pick["name"],
-                              "match_score": round(best_score, 3),
-                              "quality": "MATCH" if best_score > 0 else "FALLBACK",
+                              "match_score": round(score, 3),
+                              "quality": "MATCH" if score > 0 else "FALLBACK",
                               "source_type": pick.get("source_type") or "DIRECT"})
+        c["visual_quality"] = "MATCH" if score >= MATCH_MIN else "NEEDS_REVIEW"
+        c["match_score"] = round(score, 3)
+        report(index, True)
         use[pick["name"]] += 1
         prev = pick["name"]
         at = end
@@ -6193,6 +6556,13 @@ def article_import(job, folder, url, urls, want, pmax=100, vids=()):
     # Ten file co mang mot phan slug cua alt, nhung da bi cat con 48 ky tu.
     alt_note(folder, [(x.get("name"), x.get("alt")) for x in saved])
 
+    # Media LAY TU CHINH BAI. Cac cong cham do lien quan bang vision chi duoc
+    # chay tren nguon NGOAI (anh tim tren mang, clip tai tu YouTube): anh va
+    # video trong bai la lua chon bien tap cua chinh toa soan, khong phai thu
+    # can duyet lai. Ghi ra file thay vi doan theo hinh dang ten file — ten
+    # file chi mang slug tieu de cat con 24 ky tu, doan lai la mong manh.
+    mark_from_article(folder, [x.get("name") for x in saved])
+
     # Kiem lan nua truoc khi GHI: huy o day thi content_data.txt cua folder co
     # san van con nguyen, khong bi de len mot phan.
     if job.get("cancel"):
@@ -6222,7 +6592,7 @@ def article_import(job, folder, url, urls, want, pmax=100, vids=()):
         upd["VOICE_CONTENT"] = want["script"]
         upd["VOICE_MARKS"] = json.dumps(want.get("marks") or [],
                                         ensure_ascii=False)
-        # Noi dung tao TU LINK luon dung Nam Thanh, ke ca client cu gui mot
+        # Noi dung tao TU LINK luon dung giong chinh, ke ca client cu gui mot
         # profile khac. Voice tao thu cong tren timeline di endpoint rieng.
         upd["VOICE_PROFILE"] = LINK_TTS_PROFILE
         try:
@@ -6391,7 +6761,7 @@ def run_article_job(job_id, folder, url, urls, want, vids=()):
         # Phan tich video la buoc dai, chi chay khi client gui CO TUONG MINH.
         # Dat SAU media_done va sau TTS: vao ban dung/nhan voice khong bi chan;
         # bai thuong va duong media_only khong bao gio tu ton API.
-        if nv and want_media_segments(want):
+        if nv and want_media_segments(want) and not want.get("defer_media_analysis"):
             ncache = media_segment_cache(job, folder, job["outputs"])
             if ncache:
                 log(job, f"da hieu {ncache}/{nv} video theo tung doan")
@@ -6503,9 +6873,13 @@ def log_sink(target):
 
 
 def automation_expand_sources(job, folder, title, script, when, voice_total):
-    """Tim them anh cho project automation, theo TUNG Y cua loi doc.
+    """Tim them source cho project automation: CLIP truoc, roi anh theo tung y.
 
     `job` nhan ca dict job lan mot callable ghi log — xem `log_sink()`.
+
+    Thu tu la co chu dinh (2026-09-05): clip that cua su kien la thu hiem va
+    la thu lam nen ban dung, con anh thi bai nao cung co. Tim clip truoc nen
+    ngan sach tai (`VIDEO_TRY`) khong bi dot vao nhung cau tim cuoi cung.
 
     Duong automation truoc day khong tim source lan nao; roi ban va dau tien
     tim bang dung mot cau. Gio di cung duong voi WebUI: bai lien quan truoc
@@ -6517,6 +6891,18 @@ def automation_expand_sources(job, folder, title, script, when, voice_total):
     duoc tai ve cho y nao.
     """
     say = log_sink(job)
+    # Buoc 2a: CLIP TRUOC. Kho video va kho anh la hai kho khac nhau, tim
+    # bang hai cau khac nhau, va clip la thu quyet dinh video giao ra co hinh
+    # dong hay chi la mot chuoi anh. Tim anh van chay day du ngay sau day:
+    # clip di vao vai tro A/B/C o buoc 7, no khong lap duoc cac o canh.
+    videos = []
+    try:
+        videos = topic_videos(
+            folder, SS.article_video_queries(title, script), when,
+            claim=" ".join(str(script or "").split()[:24]),
+            on_log=say) or []
+    except Exception as exc:                  # tim clip hong khong duoc chan bai
+        say(f"tim clip: {exc}")
     queries = automation_queries(title, script)
     if not queries:
         try:
@@ -6559,8 +6945,9 @@ def automation_expand_sources(job, folder, title, script, when, voice_total):
             if enough():
                 break
 
+    added = list(videos) + added
     if added:
-        say(f"da them {len(added)} anh nguon ({total}/{target} source)")
+        say(f"da them {len(added)} source ({total}/{target} source)")
     elif not enough():
         # Thieu source KHONG phai ly do bo ca timeline — canh khong co hinh
         # rieng se thanh o do, dung nhu duong WebUI.
@@ -6571,6 +6958,13 @@ def automation_expand_sources(job, folder, title, script, when, voice_total):
 def red_scene_claims(scenes, stat):
     """Loi doc cua nhung canh CON DO, lay tu ket qua article_scene_layout().
 
+    "Con do" o day dung CUNG thuoc do voi `weak_scenes()`: o trong, o
+    `FALLBACK`, hoac o chi khop mot tu chung chung. Loc theo `need` khong don
+    thuan la khong du — no SAI: bo ghep xoa `need` cho moi o no lap-cho-day,
+    nen ham nay tra ve rong va buoc dat hang theo tung canh khong bao gio
+    chay. Do tren bai "7 lua chon PHEV": log noi "con 5 o do... tim them ben
+    ngoai" nhung khong co lay mot dong `tim theo canh` nao.
+
     `scene_claims` va `scenes` cung sinh ra trong mot vong lap nen chung khop
     nhau theo chi so. Van kiem lai do dai: `stat` den tu mot ham khac, va mot
     ngay nao do no lech thi thu im lang nhat co the xay ra la ghim anh vao sai
@@ -6579,10 +6973,17 @@ def red_scene_claims(scenes, stat):
     claims = [x for x in (stat or {}).get("scene_claims") or []
               if isinstance(x, dict)]
     rows = [x if isinstance(x, dict) else {} for x in (scenes or [])]
+    marks = {int(m.get("index", -1)): m
+             for m in ((stat or {}).get("scene_matches") or [])
+             if isinstance(m, dict)}
     out = []
     for index, scene in enumerate(rows):
         if not scene.get("need") and str(scene.get("src") or ""):
-            continue
+            m = marks.get(index)
+            if m is None or str(m.get("quality")) == "PINNED":
+                continue
+            if not match_needs_review(m):
+                continue
         if index >= len(claims):
             break
         claim = claims[index]
@@ -6593,7 +6994,7 @@ def red_scene_claims(scenes, stat):
 
 
 def automation_scene_fill(job, folder, title, when, scenes, stat, plan, tl,
-                          media_fn=None, texts=()):
+                          media_fn=None, texts=(), on_mark=None, exclude=(), on_decision=None):
     """Canh nao con do thi dat hang rieng mot tam anh cho no, roi ghep lai.
 
     Tra ve `(scenes, stat)` MOI (da ghep lai voi anh vua tai). Khong tai duoc
@@ -6604,23 +7005,41 @@ def automation_scene_fill(job, folder, title, when, scenes, stat, plan, tl,
     them anh). `job` nhan ca dict job lan callable — xem `log_sink()`.
     """
     say = log_sink(job)
-    reds = red_scene_claims(scenes, stat)
+    reds = [r for r in red_scene_claims(scenes, stat) if r["index"] not in exclude]
     if not reds:
         return scenes, stat
     say(f"con {len(reds)} canh chua co hinh — dat hang tim theo tung canh")
+    # Canh nao da di qua vong dat hang nay thi CAM lap tam o buoc 5: no da
+    # duoc tim ba vong va moi anh tim duoc deu bi cong vision loai. Lap mot
+    # tam anh khac cua bai vao do chi la doi mot anh khong lien quan lay mot
+    # anh khong lien quan khac. Nguoi dung chot: tha de o do.
+    asked = [int(x.get("index") or 0) for x in reds]
+
+    def mark(rows):
+        out = [dict(x) if isinstance(x, dict) else x for x in (rows or [])]
+        if not IREL.available():
+            return out            # khong loc bang anh thi lap tam van co ly
+        for i in asked:
+            if 0 <= i < len(out) and isinstance(out[i], dict) \
+                    and (out[i].get("need") or not out[i].get("src")):
+                out[i]["strict_visual"] = True
+        return out
+
     try:
         r = scene_sources(folder, reds, title, when,
-                          on_log=lambda m: say(str(m)[:200]))
+                          on_log=lambda m: say(str(m)[:200]),
+                          on_mark=on_mark)
     except Exception as exc:
         say(f"tim theo canh loi: {exc} — giu nguyen o do")
-        return scenes, stat
+        return mark(scenes), stat
     if not r.get("added"):
-        return scenes, stat
+        return mark(scenes), stat
     media = media_fn() if media_fn else layout_media(folder)
-    return article_scene_layout(plan, media, tl, texts, folder=folder)
+    scenes, stat = article_scene_layout(plan, media, tl, texts, folder=folder, on_decision=on_decision)
+    return mark(scenes), stat
 
 
-def layout_media(folder, rows=(), outputs=(), title=""):
+def layout_media(folder, rows=(), outputs=(), title="", include_external_video=False):
     """Danh sach media cho `article_scene_layout()` — MOT ban cho ca hai duong.
 
     Truoc day co hai ban: route `/api/article-layout` dung danh sach client
@@ -6690,7 +7109,18 @@ def layout_media(folder, rows=(), outputs=(), title=""):
     # dem va dung ban xuat hien truoc.
     unique, _, _ = unique_visual_paths([folder / x["name"] for x in media])
     names = {p.name for p in unique}
-    return [x for x in media if x["name"] in names]
+    media = [x for x in media if x["name"] in names]
+    # Clip NGOAI khong duoc vao timeline qua duong ghep anh. `media_match` von
+    # xep video ngang hang voi anh, nen mot clip tai ve co the chiem mot o va
+    # mang vai tro D — di vong qua ca thang uu tien lan cong `window` cua
+    # `video_blocks()`. Do tren bai BYD Dolphin 2026: canh 1 la giay 0 cua mot
+    # clip YouTube ma `plan_blocks()` vua tu choi.
+    #
+    # Video cua CHINH BAI thi van duoc: no la tu lieu uu tien hang dau, va
+    # `video_blocks()` chay sau se tu xep lai vai tro cho no.
+    mine = from_article(folder)
+    return [x for x in media
+            if include_external_video or x.get("kind") != "video" or x["name"] in mine]
 
 
 def video_facts(folder, name):
@@ -6731,7 +7161,176 @@ def video_facts(folder, name):
     return out
 
 
-def video_blocks(folder, scenes, stat, media, voice_total, title, script, say):
+
+FROM_ARTICLE = "_from_article.json"
+
+
+def mark_from_article(folder, names):
+    """Ghi them ten media lay tu chinh bai vao `_from_article.json`."""
+    keep = [str(x) for x in (names or []) if str(x or "")]
+    if not keep:
+        return
+    have = from_article(folder)
+    have.update(keep)
+    try:
+        (Path(folder) / FROM_ARTICLE).write_text(
+            json.dumps(sorted(have), ensure_ascii=False, indent=1), "utf-8")
+    except OSError:
+        pass
+
+
+def from_article(folder):
+    """Ten media lay tu chinh bai. Thieu file thi tra set rong (khong doan)."""
+    try:
+        rows = json.loads((Path(folder) / FROM_ARTICLE).read_text("utf-8"))
+    except (OSError, ValueError):
+        return set()
+    return {str(x) for x in rows if str(x or "")} if isinstance(rows, list) else set()
+
+
+# Quet clip: toi da bao nhieu mui tham cho mot clip. 24 khung = 4 lo hermes
+# ~80 giay; cao hon thi mot bai ba clip ngon het ca ban phut chi de quet.
+CLIP_PROBE_MAX = 24
+
+# Khong lay mui tham cach nhau day hon ngan nay, ke ca khi clip it moc canh.
+CLIP_PROBE_STEP = 12.0
+
+# Nguong cho MOT khung cua clip.
+CLIP_REL_MIN = 45
+
+# Doan ngan hon the thi khong dang cat ra dung.
+CLIP_WINDOW_MIN = 3.0
+
+
+def probe_times(dur, bounds):
+    """Cac giay nen lay khung de cham, MOT khung cho MOT shot.
+
+    Dat mui tham theo MOC CHUYEN CANH chu khong theo khoang deu: the bumper
+    cua kenh ("Ngam XE", logo, bang gia) luon la mot shot rieng, thuong chi
+    3-6 giay. Lay mau deu moi 13 giay thi no roi gon vao khe giua hai mui
+    tham — do tren bai BYD Dolphin 2026, mot the bumper o giay 22-28 lot tron
+    vao timeline. Mot khung cho mot shot thi no khong lot duoc.
+
+    `bounds` do ffmpeg tra ve (`SF.scene_bounds`), khong ton them gi vi
+    `video_facts()` da tinh san.
+    """
+    dur = float(dur or 0)
+    if dur <= 0:
+        return []
+    cuts = sorted({0.0} | {float(b) for b in (bounds or [])
+                           if 0 < float(b) < dur} | {dur})
+    shots = [(cuts[k], cuts[k + 1]) for k in range(len(cuts) - 1)]
+    times = []
+    for a, b in shots:
+        # Shot dai thi chia nho ra: mot canh quay 40 giay co the doi noi dung
+        # giua chung ma khong co moc cat nao.
+        n = max(1, int((b - a) // CLIP_PROBE_STEP) + (1 if b - a > CLIP_PROBE_STEP else 0))
+        for k in range(n):
+            times.append(a + (b - a) * (k + 0.5) / n)
+    if len(times) > CLIP_PROBE_MAX:
+        step = len(times) / CLIP_PROBE_MAX
+        times = [times[int(k * step)] for k in range(CLIP_PROBE_MAX)]
+    return [min(dur - 0.05, max(0.0, t)) for t in times]
+
+
+def good_runs(times, verdicts, dur):
+    """Cac DOAN dung chu de -> [(dau, cuoi)]. Khong con la mot dai duy nhat.
+
+    Khung chua cham duoc (`None`) khong pha doan: no la "khong biet", khong
+    phai "truot". Bien doan noi ra nua khoang toi mui tham ke ben, de cho cat
+    khong dung sat mot khung da truot.
+    """
+    n = len(times)
+    ok = [v is None or int(v.get("score") or 0) >= CLIP_REL_MIN
+          for v in verdicts]
+    out, k = [], 0
+    while k < n:
+        if not ok[k]:
+            k += 1
+            continue
+        lo = k
+        while k + 1 < n and ok[k + 1]:
+            k += 1
+        hi = k
+        a = 0.0 if lo == 0 else (times[lo] + times[lo - 1]) / 2
+        b = dur if hi >= n - 1 else (times[hi] + times[hi + 1]) / 2
+        if b - a >= CLIP_WINDOW_MIN:
+            out.append((round(max(0.0, a), 3), round(min(dur, b), 3)))
+        k += 1
+    return out
+
+
+def clip_windows(folder, vids, facts, title, say):
+    """Tim cac DOAN dung chu de trong tung clip. `(con_lai, bi_loai, windows)`.
+
+    Vi sao khong gac ca clip roi cho qua: ban dau tien cua cong nay lay ba
+    khung o 25/50/75% va lay diem CAO NHAT — clip qua duoc cong, roi
+    `plan_blocks()` lai cat doan 0-32s ma khong ai cham. Bay canh dau cua ban
+    dung la nguyen phan intro cua mot clip review.
+
+    Vi sao khong phai MOT dai lien tuc: ban thu hai lay dai dai nhat va coi
+    moi thu ben trong la dung duoc — the bumper "Ngam XE" cua kenh nam o giay
+    22-28, giua dai, van len hinh. Nen o day tra ve NHIEU doan, va mui tham
+    dat theo moc chuyen canh de mot the 6 giay cung co khung cua rieng no.
+
+    Media cua chinh bai khong bi cham (xem `from_article`).
+    """
+    if not IREL.available():
+        say("? khong goi duoc hermes vision — clip khong duoc cham chu de")
+        return list(vids), [], {}
+    keep, off, wins = [], [], {}
+    mine = from_article(folder)
+    tmp = Path(tempfile.mkdtemp(prefix="clipprobe_"))
+    try:
+        for v in vids:
+            name = v["name"]
+            if name in mine:
+                # Video trong bai: tu lieu cua chinh toa soan dang dan bai,
+                # khong phai thu ta di tim. Khong cham, khong kep vung.
+                keep.append(v)
+                continue
+            path = Path(folder) / name
+            dur = probe_duration(path) or float(v.get("dur") or 0)
+            times = probe_times(dur, (facts.get(name) or {}).get("bounds"))
+            if not times:
+                keep.append(v)
+                continue
+            try:
+                frames = VU.grab_frames(path, tmp / VU.sha16(path), times)
+            except Exception as e:
+                say(f"? khong trich duoc khung cua {name}: {e}")
+                keep.append(v)
+                continue
+            if not frames:
+                keep.append(v)
+                continue
+            got = IREL.score_batch([f["path"] for f in frames], title)
+            if not any(x for x in got):        # chua kiem duoc: khong loai
+                keep.append(v)
+                continue
+            runs = good_runs([f["at"] for f in frames], got, dur)
+            if not runs:
+                best = max((x for x in got if x),
+                           key=lambda x: int(x.get("score") or 0))
+                off.append({"name": name, "dur": v.get("dur") or 0,
+                            "reason": "khong doan nao dung chu de bai "
+                                      "(cao nhat %s diem: %s)"
+                                      % (best.get("score"),
+                                         best.get("why") or "")})
+                continue
+            keep.append(v)
+            wins[name] = runs
+            usable = sum(b - a for a, b in runs)
+            if usable < dur - 1.0:
+                say("clip %s: bo %.0fs khong dung chu de, dung %d doan (%s)"
+                    % (name, dur - usable, len(runs),
+                       ", ".join("%.0f-%.0fs" % r for r in runs[:4])))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return keep, off, wins
+
+
+def video_blocks(folder, scenes, stat, media, voice_total, title, script, say, plan_cache=None):
     """Buoc 7: video cua bai vao timeline theo vai tro A / B / C.
 
     Tra `(scenes, voice_at, info)`. Hook nam TRUOC khoang voice, duoi nam SAU,
@@ -6753,24 +7352,43 @@ def video_blocks(folder, scenes, stat, media, voice_total, title, script, say):
         scenes = tag_images(list(scenes))
         say("cong thuc: " + VPL.formula(scenes))
         return scenes, 0.0, {"formula": VPL.formula(scenes)}
-    facts = {}
-    for v in vids:
-        facts[v["name"]] = video_facts(folder, v["name"])
-    plan = VPL.plan_blocks(
-        vids, voice_total, scenes,
-        claims=(stat or {}).get("scene_claims"),
-        bounds_of=lambda n: facts.get(n, {}).get("bounds"),
-        segments_of=lambda n: facts.get(n, {}).get("segments"),
-        speech_of=lambda n: facts.get(n, {}).get("speech"),
-        terms=set(article_match_terms(" ".join([str(title or ""),
-                                                str(script or "")]))),
-        ai=shot_ai(), title=title, script=script, on_log=say)
+    cache_key = tuple((v["name"], v.get("dur")) for v in vids)
+    cached = (plan_cache or {}).get(cache_key)
+    if cached:
+        plan, vids, wins, off_vids, facts, mine = cached
+    else:
+        facts = {}
+        for v in vids:
+            facts[v["name"]] = video_facts(folder, v["name"])
+        mine = from_article(folder)
+        vids, off_vids, wins = clip_windows(folder, vids, facts, title, say)
+        if not vids:
+            scenes = tag_images(list(scenes))
+            say("cong thuc: " + VPL.formula(scenes))
+            return scenes, 0.0, {"formula": VPL.formula(scenes),
+                                 "video_skipped": off_vids}
+        plan = VPL.plan_blocks(
+            vids, voice_total, scenes,
+            claims=(stat or {}).get("scene_claims"),
+            bounds_of=lambda n: facts.get(n, {}).get("bounds"),
+            segments_of=lambda n: facts.get(n, {}).get("segments"),
+            speech_of=lambda n: facts.get(n, {}).get("speech"),
+            window_of=lambda n: wins.get(n),
+            own_of=lambda n: n in mine,
+            terms=set(article_match_terms(" ".join([str(title or ""),
+                                                    str(script or "")]))),
+            ai=shot_ai(), title=title, script=script, on_log=say)
+        if plan_cache is not None:
+            plan_cache[cache_key] = (plan, vids, wins, off_vids, facts, mine)
     rows = list(scenes)
     claims = list((stat or {}).get("scene_claims") or [])
     # Vai tro B truoc: no dung CHI SO cua day canh trong khoang voice, nen
     # phai ap khi hai dau chua bi them gi.
-    for block in plan["mid"]:
-        i, take, new_rows = block["at"], block["take"], block["rows"]
+    for block in sorted(plan["mid"], key=lambda b: b["at"], reverse=True):
+        i, take = block["at"], block["take"]
+        by_id = {r.get("scene_id"): r for r in scenes if r.get("scene_id")}
+        new_rows = [dict(by_id.get(r.get("scene_id"), r), dur=r["dur"])
+                    if not r.get("from_video") else dict(r) for r in block["rows"]]
         rows[i:i + take] = new_rows
         if claims and len(new_rows) != take:
             # Canh bi cat lam hai thi CLAIM cung phai nhan doi: hai nua deu
@@ -6780,23 +7398,198 @@ def video_blocks(folder, scenes, stat, media, voice_total, title, script, say):
             src = claims[i] if i < len(claims) else {}
             claims[i:i + take] = [dict(src) for _ in new_rows]
     rows = list(plan["hook"]) + rows + list(plan["tail"])
+    # O do con lai sau MOI vong tim: lap bang video cua bai. Clip da qua cong
+    # chu de (`video_on_topic`) la tu lieu DUNG bai, nen dat no vao o do la
+    # lua chon dung nhat con lai — va no cuu ca bai khoi tinh trang khong
+    # render duoc vi ba o trong (do tren bai BYD Dolphin 2026).
+    # Chi lap bang clip DA DUOC dung o A/B/C. Clip ma `plan_blocks()` tu choi
+    # thi khong duoc quay lai cua sau — do tren bai BYD Dolphin 2026: hai clip
+    # bao "khong canh nao du cho" lai chiem dung hai canh mo dau.
+    ok_names = {u["name"] for u in plan["used"]}
+    fill_vids = sorted((v for v in vids if v["name"] in ok_names),
+                       key=lambda v: v["name"] not in mine)   # cua bai truoc
+    rows, n_vfill = VPL.fill_red_with_video(
+        rows, fill_vids, windows=wins,
+        durs={v["name"]: (facts.get(v["name"], {}).get("dur")
+                          or v.get("dur") or 0) for v in fill_vids})
+    if n_vfill:
+        say("lap %d o do bang video cua bai (danh dau NEEDS_REVIEW)" % n_vfill)
     for u in plan["used"]:
         say("video %s -> %s [%.1f-%.1fs]" % (u["name"], u["role"],
                                              u["start"], u["end"]))
-    for s in plan["skipped"]:
+    skipped = list(off_vids) + list(plan["skipped"])
+    for s in skipped:
         say("video %s khong dung: %s" % (s["name"], s["reason"]))
     rows = tag_images(rows)
     form = VPL.formula(rows)
     say("cong thuc: " + form)
     return rows, plan["voice_at"], {"video_used": plan["used"],
-                                    "video_skipped": plan["skipped"],
+                                    "video_skipped": skipped,
                                     "formula": form, "scene_claims": claims}
+
+
+# Diem khop toi thieu de coi mot canh la DA CO HINH DUNG.
+#
+# Do tren bai "7 mau PHEV pho thong": sau canh cung diem 2,099 — dung san,
+# tuc chi trung MOT tu chung ma moi anh trong bai deu co ("phev"/"xe"). Canh
+# khop that dat 4-15 diem. Nhan `MATCH` cua bo ghep chi doi `score > 0` nen
+# trung mot tu vo nghia cung thanh "da khop", va buoc quyet dinh co ra ngoai
+# tim hay khong tin vao nhan do.
+#
+# So nay do tren MOT bai. Thay bo tim ra ngoai qua nhieu (hoac qua it) thi
+# day la cho chinh.
+MATCH_MIN = 3.0
+
+
+def match_needs_review(mark):
+    """Semantic confidence (0..1) and lexical scores have separate scales."""
+    q = str(mark.get("quality") or "")
+    if q in ("PINNED", "AUTO_PASS", "DIRECT_MATCH"):
+        return False
+    if q in ("NEEDS_REVIEW", "NEEDS_SOURCE", "FALLBACK", "FAIL_SAFE"):
+        return True
+    return float(mark.get("match_score") or 0) < MATCH_MIN
+
+
+def weak_scenes(scenes, stat):
+    """So canh CHUA co hinh dung — o do, hoac chi khop mot tu chung chung.
+
+    Khac `count_red()`: bo ghep xoa `need` cho ca canh lap-cho-day, nen dem
+    `need` ra ket luan "du" ngay ca khi 8 anh trai 18 canh.
+    """
+    rows = [x for x in (scenes or []) if isinstance(x, dict)]
+    marks = {int(m.get("index", -1)): m
+             for m in ((stat or {}).get("scene_matches") or [])
+             if isinstance(m, dict)}
+    n = 0
+    for i, row in enumerate(rows):
+        if row.get("need") or not row.get("src"):
+            n += 1
+            continue
+        m = marks.get(i)
+        if m is None:
+            continue
+        q = str(m.get("quality"))
+        if q == "PINNED":
+            # Anh dat hang RIENG cho canh nay. Diem so cua no khong so sanh
+            # duoc voi diem khop tu khoa — ghim la bang chung manh hon.
+            continue
+        if match_needs_review(m):
+            n += 1
+    return n
+
+
+def sweep_unused_clips(folder, scenes):
+    """Don clip TAI VE ma timeline khong dung. Tra so file da chuyen di.
+
+    Chi dong vao video KHONG nam trong `_from_article.json` — tuc clip chinh
+    bo tim tai ve. Media cua bai va file nguoi dung tu bo vao thi khong bao
+    gio bi dung toi.
+
+    Chuyen vao `_unused_source/` chu khong xoa: tien to "_" du de
+    `ENGINE.collect()` khong nhat lam canh, ma van lay lai duoc neu bo ghep
+    doan sai. Mot clip 120 giay nang hang chuc MB, de lai ca ba trong kho thi
+    moi bai an them hon tram MB va bang Source day nhung o khong dung duoc.
+    """
+    folder = Path(folder)
+    art = from_article(folder)
+    used = {str(x.get("src") or "") for x in (scenes or [])
+            if isinstance(x, dict)}
+    out = folder / "_unused_source"
+    n = 0
+    for path in sorted(folder.iterdir()):
+        if not path.is_file() or path.suffix.lower() not in ENGINE.VID_EXT:
+            continue
+        if path.name in art or path.name in used or "_tiktok" in path.stem:
+            continue
+        try:
+            out.mkdir(exist_ok=True)
+            shutil.move(str(path), str(out / path.name))
+            n += 1
+        except OSError:
+            pass
+    return n
+
+
+def article_video_slots(folder, scenes):
+    """So o do ma VIDEO CUA CHINH BAI phu duoc — de biet co phai ra ngoai tim.
+
+    Luat nguoi dung chot: DUNG HET source trong bai truoc; van thieu thi moi
+    chay tien trinh tim source ngoai.
+
+    Dem MOT LUOT, khong dem lap lai: mot clip phat lai chinh no cung la lap —
+    dung loai voi lap anh, va cung khong phai "hinh dung cho canh do". Dem
+    kieu "lap lai duoc nen phu duoc moi o" thi bai nao co video la khong bao
+    gio ra ngoai tim, va 15 canh thanh 3 anh xoay vong.
+
+    Uoc luong, khong chinh xac: video cua bai chua duoc dat vao timeline o
+    thoi diem dem (`video_blocks()` chay o buoc 7), nen dem tho se thay thieu
+    va di tai mot dong source khong can.
+    """
+    mine = from_article(folder)
+    rows = [x for x in (scenes or []) if isinstance(x, dict)]
+    if not mine or not rows:
+        return 0
+    slots = 0
+    for name in sorted(mine):
+        path = Path(folder) / name
+        if path.suffix.lower() not in ENGINE.VID_EXT or not path.is_file():
+            continue
+        budget = probe_duration(path) or 0.0
+        if budget < VPL.VIDEO_MIN_USE:
+            continue
+        used = 0.0
+        for row in rows:
+            d = float(row.get("dur") or 0)
+            if used + d > budget:
+                break
+            used += d
+            slots += 1
+    return min(slots, len(rows))
+
+
+TIMELINE_EVENTS_FILE = "_automation_timeline.json"
+
+
+def timeline_events(folder):
+    try:
+        value = json.loads((Path(folder) / TIMELINE_EVENTS_FILE).read_text("utf-8"))
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def blank_voice_scenes(plan, tl, texts=()):
+    total = VP.canonical_total(plan, (tl or {}).get("dur"))
+    claims = scene_claims_from_timeline(voice_scene_cuts(total, tl, texts), tl)
+    return [dict(src="", need=True, dur=c["dur"], **{"in": 0.0},
+                 scene_id="voice-%d" % i, narration_at=c["at"],
+                 claim=c.get("voice", ""), visual_quality="NEEDS_SOURCE",
+                 motion="still", at=c["at"])
+            for i, c in enumerate(claims) if c["dur"] > 0]
+
+
+def video_covered_scenes(scenes, rendered, voice_at):
+    spans, at = [], -voice_at
+    for row in rendered:
+        end = at + float(row.get("dur") or 0)
+        if row.get("src") and not row.get("need") and row.get("from_video"):
+            spans.append((at, end))
+        at = end
+    covered, at = set(), 0.0
+    for i, row in enumerate(scenes):
+        end = at + float(row.get("dur") or 0)
+        overlap = sum(max(0, min(end, b) - max(at, a)) for a, b in spans)
+        if overlap >= end - at - .01:
+            covered.add(i)
+        at = end
+    return covered
 
 
 def build_article_timeline(folder, plan, tl, texts=(), rows=(), outputs=(),
                            title="", script="", when=None, voice_total=0.0,
                            expand=True, fill_red=True, motions=True,
-                           log_to=None):
+                           log_to=None, on_step=None, analyze_media=False):
     """Buoc 2 → 6 cua che do tu dong, dung chung cho CA duong Lay bai.
 
         2. `automation_expand_sources()`  tim source theo chu de bai
@@ -6814,25 +7607,101 @@ def build_article_timeline(folder, plan, tl, texts=(), rows=(), outputs=(),
 
     Tra ve `(scenes, info)`. `info` mang ca `stat` cua buoc 3-4 lan so o da
     lap o buoc 5, de goi ben bao lai cho nguoi dung dung su that.
+
+    `on_step(scenes, stage, scene=None, asset=None)` duoc goi o TUNG MOC, khong
+    phai chi mot lan luc xong. Goi ben dung no de luu plan tam va cap nhat
+    lease, nho the ban dung mo project giua chung se thay timeline hien dan
+    len: moc cat canh truoc, roi tung o co hinh.
+
+    `scene` la chi so o dang duoc xu ly (ban dung ve animation loading tren
+    do); `asset` la ten file source dang duoc ghep vao o do (kho Source ve
+    vien gradient quanh no).
     """
+    journal = {"run": uuid.uuid4().hex, "events": []}
+    step_lock = threading.RLock()
+    presentation_voice_at = 0.0
+    def step(rows_now, stage, scene=None, asset=None, selected=None):
+        with step_lock:
+            if on_step:
+                event = {"seq": len(journal["events"]) + 1, "stage": stage,
+                         "scenes": scene or [], "assets": asset or [], "selected": selected or [],
+                         "rows": [dict(r) for r in rows_now], "voice_at": presentation_voice_at}
+                journal["events"].append(event)
+                target = Path(folder) / TIMELINE_EVENTS_FILE
+                tmp = target.with_suffix(".tmp")
+                tmp.write_text(json.dumps(journal, ensure_ascii=False), "utf-8")
+                tmp.replace(target)
+                try:
+                    on_step(rows_now, stage, scene, asset)
+                except Exception:      # bao tien do hong khong duoc chan dung bai
+                    pass
     say = log_sink(log_to)
     folder = Path(folder)
+    voice_total = float(voice_total or (tl or {}).get("dur") or 0)
     added = []
-    if expand:
-        added = automation_expand_sources(say, folder, title, script, when,
-                                          voice_total) or []
 
     def media_now():
         return layout_media(folder, rows, outputs, title)
 
-    scenes, stat = article_scene_layout(plan, media_now(), tl, texts,
-                                        folder=folder)
-    scenes, stat = automation_scene_fill(say, folder, title, when, scenes,
-                                         stat, plan, tl, media_now, texts)
     def count_red(rows):
         return sum(1 for s in rows
                    if isinstance(s, dict) and (s.get("need") or not s.get("src")))
 
+    # DUNG HET tu lieu CUA BAI truoc, ra ngoai tim sau.
+    #
+    # Truoc 2026-09-05 buoc tim ngoai chay DAU TIEN, tuc bai nao cung tai ve
+    # ba clip YouTube va mot nam anh truoc khi biet minh thieu bao nhieu. Anh
+    # cua bai roi vao cuoi timeline con phan dau la clip cua nguoi khac, va
+    # video 51 giay quay dung chiec xe cua bai thi khong con cho.
+    #
+    # Nen: ghep bang media cua bai truoc -> dem o do -> tru phan video cua bai
+    # se phu -> con thieu moi ra ngoai tim.
+    visible = blank_voice_scenes(plan, tl, texts)
+    step(visible, "Đã cắt cảnh theo lời đọc")
+    if analyze_media and any(o.get("kind") == "video" for o in outputs or []):
+        step(visible, "Đang phân tích video trong thư viện", list(range(len(visible))))
+        media_segment_cache(log_to if isinstance(log_to, dict) else {"log": []}, folder, outputs)
+    def decision(index, row):
+        if index >= len(visible):
+            return
+        if row is None:
+            step(visible, "Đang phân tích cảnh %d" % (index + 1), [index])
+        else:
+            visible[index] = dict(row)
+            step(visible, "Đã chọn source cho cảnh %d" % (index + 1),
+                 [index], [row["src"]] if row.get("src") else [],
+                 selected=[index] if row.get("src") and not row.get("need") else [])
+    scenes, stat = article_scene_layout(plan, media_now(), tl, texts,
+                                        folder=folder, on_decision=decision)
+    video_cache = {}
+    all_media = layout_media(folder, rows, outputs, title, include_external_video=True)
+    own_rows, own_at, _ = video_blocks(folder, scenes, stat, all_media,
+        voice_total, title, script, say, plan_cache=video_cache)
+    covered = video_covered_scenes(scenes, own_rows, own_at)
+    # Count only weak scenes actually covered by a chosen, usable video range.
+    weak = red_scene_claims(scenes, stat)
+    short = max(0, weak_scenes(scenes, stat) - sum(c["index"] in covered for c in weak))
+    if not short:
+        say("media cua bai du cho ca timeline — khong tim them ben ngoai")
+    elif expand:
+        say("con %d o do sau khi dung het media cua bai — tim them ben ngoai"
+            % short)
+        added = automation_expand_sources(say, folder, title, script, when,
+                                          voice_total) or []
+        if added:
+            if any(Path(name).suffix.lower() in ENGINE.VID_EXT for name in added):
+                # New clips can change the final video placement. Do not exempt
+                # old weak scenes from the claim search on a stale reservation.
+                covered = set()
+            scenes, stat = article_scene_layout(plan, media_now(), tl,
+                                                texts, folder=folder, on_decision=decision)
+            step(scenes, "Đã ghép source vừa tìm được")
+
+    if short:
+        scenes, stat = automation_scene_fill(
+            say, folder, title, when, scenes, stat, plan, tl, media_now, texts,
+            exclude=covered, on_decision=decision, on_mark=lambda **kw: step(scenes, None, **kw))
+        step(scenes, "Đã đặt hàng ảnh cho từng cảnh")
     reds = count_red(scenes)
     if fill_red and reds:
         vids = {Path(x).name: True for x in ENGINE.collect(folder)[3]
@@ -6850,15 +7719,29 @@ def build_article_timeline(folder, plan, tl, texts=(), rows=(), outputs=(),
         say(f"con {left} o do khong lap duoc — project chua render duoc")
     if motions:
         scenes = automation_motions(folder, scenes)
+    step(scenes, "Đang xếp video vào timeline")
     # Buoc 7: video cua bai. Chay SAU cung vi hook/duoi la canh them vao hai
     # dau, va vai tro B thay tai cho — khong cai nao lam lech chi so canh ma
     # cac buoc tren vua dung.
     scenes, voice_at, vinfo = video_blocks(
-        folder, scenes, stat, media_now(), voice_total, title, script, say)
+        folder, scenes, stat, layout_media(folder, rows, outputs, title, include_external_video=True),
+        voice_total, title, script, say, plan_cache=video_cache)
     # Buoc 8: canh mo dau ngoi vao dai chuyen sac cua the hook. Sau buoc 7 vi
     # buoc do moi chot duoc canh nao that su dung dau.
     if motions:
         scenes = automation_open_shot(folder, scenes)
+    at = 0.0
+    for i, scene in enumerate(scenes):
+        scene["at"] = round(at, 3)
+        scene["scene_id"] = "final-%d" % i
+        if not scene.get("claim"):
+            scene["claim"] = scene_claims_from_timeline(
+                [max(0, at - voice_at), max(0, at + scene["dur"] - voice_at)], tl)[0]["voice"]
+        at += scene["dur"]
+    left = count_red(scenes)
+    presentation_voice_at = voice_at
+    step(scenes, "Đã dựng xong timeline",
+         selected=[i for i, row in enumerate(scenes) if row.get("from_video") and row.get("src")])
     return scenes, {**stat, "added": added, "reds": reds, "filled": filled,
                     "need": left, "voice_at": voice_at, **vinfo}
 
@@ -6877,19 +7760,36 @@ def automation_fill_scenes(folder, scenes, vids=None):
     """
     rows = [dict(x) for x in (scenes or []) if isinstance(x, dict)]
     vids = vids or {}
-    pool = []
-    for name in sorted(ENGINE.collect(Path(folder))[3]):
-        name = Path(name).name
-        if name not in vids and name not in pool:
-            pool.append(name)
+    unique, _, _ = unique_visual_paths(list(ENGINE.collect(Path(folder))[3]))
+    pool = [Path(x).name for x in unique
+            if Path(x).name not in vids and Path(x).suffix.lower() not in ENGINE.VID_EXT]
     if not pool:
         return rows
+    # Anh CUA BAI chua dung lan nao — chung duoc lap vao ca o `strict_visual`.
+    art = from_article(folder)
+    have = {r.get("src") for r in rows if r.get("src")}
+    mine = [x for x in pool if x in art and x not in have]
     used = {r.get("src") for r in rows if r.get("src")}
     unused = [x for x in pool if x not in used]
     pick = 0
     for row in rows:                      # 1. lap o do
+        if row.get("strict_visual") and not mine:
+            # O nay da tim het ba vong ma khong anh NGOAI nao qua duoc cong
+            # vision. Lap bang mot tam ngoai khac chi doi anh khong lien quan
+            # nay lay anh khong lien quan khac — de nguyen o do.
+            #
+            # Anh CUA BAI thi khac han: do la lua chon bien tap cua toa soan,
+            # khong phai thu ta di tim va cham truot. Con anh cua bai chua
+            # dung thi phai dung — do tren bai BYD Dolphin 2026, ba anh cua
+            # bai bi co nay chan het, roi video lap tron 15 o.
+            continue
         if row.get("need") or not row.get("src"):
-            row["src"] = unused.pop(0) if unused else pool[pick % len(pool)]
+            if mine:
+                row["src"] = mine.pop(0)          # anh cua bai di truoc
+                if row["src"] in unused:
+                    unused.remove(row["src"])
+            else:
+                row["src"] = unused.pop(0) if unused else pool[pick % len(pool)]
             row["in"] = 0.0
             row.pop("need", None)
             # AGENTS.md muc 8: asset khong du bang chung phai duoc DANH DAU,
@@ -6899,25 +7799,19 @@ def automation_fill_scenes(folder, scenes, vids=None):
             row["visual_quality"] = "NEEDS_REVIEW"
             row["filled"] = True
             pick += 1
-    # 2. pha lap lien tiep. Chi doi khi CON anh chua dung la khong du: het
-    # anh moi thi cap lap cuoi cung nam nguyen do (do duoc: pool 4 anh / 8
-    # canh van con 1 cap). Pool >= 2 anh thi luon xep duoc khong cap nao lap,
-    # nen chon trong CA pool, uu tien anh dang dung it nhat — vua pha lap vua
-    # san bang so lan dung thay vi don het vao mot tam.
+    # A verified match may intentionally repeat. Never replace it just to
+    # balance usage. Only unverified fills can be changed, retaining review.
     for i in range(1, len(rows)):
-        if not rows[i].get("src") or rows[i]["src"] != rows[i - 1].get("src"):
+        if rows[i].get("visual_quality") in ("AUTO_PASS", "PINNED", "DIRECT_MATCH", "MATCH", "MANUAL") or rows[i].get("strict_visual"):
+            continue
+        if not rows[i].get("src") or rows[i].get("src") != rows[i - 1].get("src"):
             continue
         after = rows[i + 1].get("src") if i + 1 < len(rows) else None
-        used_count = {}
-        for row in rows:
-            if row.get("src"):
-                used_count[row["src"]] = used_count.get(row["src"], 0) + 1
-        pick = min((x for x in pool
-                    if x != rows[i - 1].get("src") and x != after),
-                   key=lambda x: used_count.get(x, 0), default=None)
-        if pick:
-            rows[i]["src"] = pick
+        choices = [x for x in pool if x not in (rows[i - 1].get("src"), after)]
+        if choices:
+            rows[i]["src"] = min(choices, key=lambda n: sum(r.get("src") == n for r in rows))
             rows[i]["in"] = 0.0
+            rows[i]["visual_quality"] = "NEEDS_REVIEW"
     return rows
 
 
@@ -6995,7 +7889,16 @@ def automation_open_shot(folder, scenes, seed=None):
 
     Chay SAU `video_blocks()`: buoc do co the chen video cua bai len dau, luc
     do canh mo dau khong con la canh ma `automation_motions()` da danh so 0.
-    Video thi bo qua — no da co chuyen dong that cua chinh no.
+
+    *(2026-09-05)* Canh dau la VIDEO thi cung duoc ngoi vao dai y het canh anh.
+    Truoc day video bi bo qua voi ly do "no da co chuyen dong that cua chinh
+    no" — nhung duong cat o mep duoi khong phai chuyen dong, no la HINH HOC:
+    mot khung hinh ngang 16:9 dat giua khung doc 9:16 thi mep duoi nam tro
+    giua vung trong suot cua the hook, video hay anh deu the ca. `build_clip()`
+    ap `align`/`scale` cho video y het anh (chung di chung mot duong, chi can
+    `motion` nam trong `USES_FIT`), va canh video luon mang `motion: "still"`
+    — nam trong `USES_FIT`. Cai duy nhat KHONG lam voi video la doi `motion`:
+    do moi la cho "video da co chuyen dong cua chinh no" dung.
     """
     rows = [dict(x) for x in (scenes or []) if isinstance(x, dict)]
     band = hook_gradient()
@@ -7004,8 +7907,9 @@ def automation_open_shot(folder, scenes, seed=None):
     row = rows[0]
     src = str(row.get("src") or "")
     path = Path(folder) / src
-    if not src or not path.is_file() or path.suffix.lower() in ENGINE.VID_EXT:
+    if not src or not path.is_file():
         return rows
+    is_video = path.suffix.lower() in ENGINE.VID_EXT
     try:
         w, h = ENGINE.dims_of(path)
     except (OSError, ValueError, RuntimeError):
@@ -7013,7 +7917,14 @@ def automation_open_shot(folder, scenes, seed=None):
     if not w or not h or w / h < OPEN_LANDSCAPE:
         return rows
     ratio = w / h
-    seam = (band[0] + band[1]) / 2
+    # Nham DINH dai chu khong phai giua dai.
+    #
+    # Giua dai (1096px) doi anh 16:9 phai cao 1096 -> rong 1949px trong khung
+    # 1080px: phong 180,5% va CAT MAT 44,6% chieu ngang, chiec xe nam giua anh
+    # bi xen hai ben va bi day tit len tren. Dinh dai (851px) chi doi 140,1%
+    # va cat 28,6% — mep duoi van nam trong dai nen duong cat van bi gradient
+    # nuot, ma anh khong con bi phong den muc hong bo cuc.
+    seam = band[0]
     scale = max(seam * ratio / ENGINE.W, 1.0 + OPEN_ZOOM)
     # Khong phong source qua nguong cua engine, va chua phan cho cu zoom.
     scale = min(scale, w * ENGINE.MAX_UPSCALE / (ENGINE.W * (1 + OPEN_ZOOM)))
@@ -7024,6 +7935,11 @@ def automation_open_shot(folder, scenes, seed=None):
     # `pan_*` cat kin khung nen KHONG doc align/scale (xem build_clip): de
     # nguyen mot cu pan o day la vut ca hai so vua tinh. Doi sang mot kieu
     # dung khung letterbox.
+    #
+    # Video khong doi motion: `still` cua no la "phat clip, khong them cu may"
+    # — va `still` da nam trong USES_FIT nen hai so tren van an.
+    if is_video:
+        return rows
     if row.get("motion") not in ENGINE.USES_FIT or row.get("motion") == "still":
         menu = [m for m in ENGINE.motion_menu(path)
                 if m in ENGINE.USES_FIT and m != "still"]
@@ -7079,7 +7995,6 @@ def automation_render(job, folder):
             "music_clip": doc.get("music") or None,
             "broll": doc.get("broll") or None,
             "text": doc.get("text") or None,
-            "remotion": doc.get("remotion") or None,
             "layers": doc.get("layers") or None,
             "music_auto": doc.get("music_auto", True),
             "voice_db": doc.get("voice_db") or 0,
@@ -7131,7 +8046,8 @@ def run_import_url_job(job_id, url, render=False):
     lock_token = None
     lock_stop = threading.Event()
 
-    def lock_beat(stage=None, area=None, progress=None):
+    def lock_beat(stage=None, area=None, progress=None, scenes=MISSING_SCENE,
+                  assets=MISSING_SCENE):
         """Cap nhat lease. `folder` chi co sau new_project() — truoc do khong
         co gi de khoa, va do cung la luc chua co the nao ngoai Home."""
         if stage is not None:
@@ -7142,7 +8058,8 @@ def run_import_url_job(job_id, url, render=False):
             return
         automation_lock_beat(
             folder, lock_token, job.get("stage"), job.get("area"),
-            progress if progress is not None else job.get("progress"))
+            progress if progress is not None else job.get("progress"),
+            scenes=scenes, assets=assets)
 
     def lock_loop():
         """Day tien do cua job vao lease moi 3 giay.
@@ -7230,7 +8147,7 @@ def run_import_url_job(job_id, url, render=False):
                 # nhat xep duoc no vao vai tro A/B/C bang noi dung thay vi bang
                 # suy doan ky thuat. Ton luot vision, va chi chay khi bai co
                 # video that (`videos` rong thi ham do tra 0 ngay).
-                "smart_match": True}
+                "smart_match": True, "defer_media_analysis": True}
         run_article_job(job_id, folder, art.get("url") or url,
                         images, want, videos)
         if job.get("status") != "done":
@@ -7255,10 +8172,39 @@ def run_import_url_job(job_id, url, render=False):
         # tren ban dung (route /api/article-timeline). Moi dong log cua no
         # cung la mot buoc de hien len tooltip.
         lock_beat("Đang tìm source và dựng timeline theo lời đọc", "timeline")
+
+        def on_step(rows_now, stage, scene=None, asset=None):
+            """Ban giao TUNG BUOC cho ban dung, khong doi toi luc xong.
+
+            Hai viec, va thu tu giua chung quan trong:
+
+            1. Luu plan tam. `project_revision()` doi -> SSE
+               `/api/project-events` bao -> ban dung nap lai timeline. Nho the
+               nguoi mo project giua chung thay moc cat canh hien ra truoc,
+               roi tung o dan co hinh, thay vi mot man hinh trong toi luc xong.
+            2. Ghi `scene`/`asset` vao lease de ban dung ve animation dung cho.
+
+            Luu TRUOC roi moi beat: beat khong doi revision (lease bi loai khoi
+            `project_revision`), nen neu beat truoc thi ban dung se nhan dau
+            "dang xu ly canh 5" mot vong 0,5s TRUOC khi canh 5 ton tai.
+            """
+            if rows_now:
+                try:
+                    save_plan(folder, rows_now)
+                except Exception:
+                    pass
+            lock_beat(stage, "timeline", scenes=scene, assets=asset)
+
         scenes, _info = build_article_timeline(
             folder, auto_plan(folder), timeline_load(folder),
             outputs=job.get("outputs"), title=title, script=script,
-            when=art.get("date") or "", voice_total=voice_total, log_to=job)
+            when=art.get("date") or "", voice_total=voice_total, log_to=job,
+            on_step=on_step, analyze_media=True)
+        # Bo dau "dang xu ly": khong con canh nao dang chay.
+        lock_beat(scenes=None, assets=None)
+        n_out = sweep_unused_clips(folder, scenes)
+        if n_out:
+            log(job, "don %d clip tai ve khong dung vao _unused_source/" % n_out)
         make_hook(folder, title, HOOK_BO + ":")
         source = (art.get("site") or "").strip()
         if source:
@@ -7584,268 +8530,9 @@ def load_plan(folder):
     return auto_plan(folder)
 
 
-ELEMENTS_JSON = REPO_ROOT / "remotion-v2" / "src" / "elements" / "elements.json"
-ELEMENTS_CACHE = {}
-
-
-def remotion_elements():
-    """Muc luc bo Remotion Elements, do scripts/sync-elements.mjs sinh ra.
-
-    Doc thang file JSON chu khong chep tay danh sach: dong bo lai upstream la
-    ban dung thay element moi ngay, khong phai sua hai cho.
-    """
-    try:
-        st = ELEMENTS_JSON.stat()
-    except OSError:
-        return []
-    key = (st.st_mtime_ns, st.st_size)
-    if ELEMENTS_CACHE.get("key") != key:
-        try:
-            data = json.loads(ELEMENTS_JSON.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = []
-        ELEMENTS_CACHE["key"] = key
-        ELEMENTS_CACHE["data"] = data if isinstance(data, list) else []
-    return ELEMENTS_CACHE["data"]
-
-
-def element_by_slug(slug):
-    for el in remotion_elements():
-        if el.get("slug") == slug:
-            return el
-    return None
-
-
-def normalize_remotion(raw):
-    """Chuan hoa container Remotion nhung giu nguyen moi thuoc tinh clip.
-
-    Clip Remotion dung DUNG bo truong cua cac layer khac tren ban dung —
-    `at`/`dur` tinh bang giay, `x`/`y`/`scale`/`round` tinh bang % khung,
-    `lane`, `anim_in`, `adur` — chu khong phai frame va pixel cua manifest.
-    Phep quy doi nam o remotion_manifest(), tuc chi mot cho.
-
-    Workspace duoc phep luu clip dang soan do (vi du image chua chon src).
-    Duong render se kiem file bat buoc sau; autosave khong duoc lam mat ban
-    nhap chi vi nguoi dung chua dien xong mot field.
-    """
-    if raw is None:
-        return None
-    if not isinstance(raw, dict):
-        raise ValueError("layer Remotion khong hop le")
-
-    def pos_int(value, default, name, maximum):
-        if isinstance(value, bool):
-            raise ValueError(f"Remotion {name} khong hop le")
-        try:
-            n = int(value)
-        except (TypeError, ValueError):
-            n = default
-        if n <= 0 or n > maximum:
-            raise ValueError(f"Remotion {name} khong hop le")
-        return n
-
-    def num(value, default, lo, hi):
-        if isinstance(value, bool):
-            return default
-        try:
-            n = float(value)
-        except (TypeError, ValueError):
-            return default
-        if n != n or n in (float("inf"), float("-inf")):
-            return default
-        return max(lo, min(hi, n))
-
-    doc = dict(raw)
-    doc["initialized"] = True
-    doc["width"] = pos_int(raw.get("width"), 1080, "width", 7680)
-    doc["height"] = pos_int(raw.get("height"), 1920, "height", 7680)
-    doc["fps"] = pos_int(raw.get("fps"), 30, "fps", 120)
-    doc["background"] = str(raw.get("background") or "transparent")[:128]
-    layers = raw.get("layers")
-    if layers is None:
-        layers = []
-    if not isinstance(layers, list) or len(layers) > 500:
-        raise ValueError("Remotion layers khong hop le")
-
-    fps = doc["fps"]
-    clean = []
-    for i, item in enumerate(layers):
-        if not isinstance(item, dict):
-            raise ValueError(f"Remotion clip {i + 1} khong hop le")
-        # JSON round-trip: loai cac doi tuong Python la, dong thoi sao chep sau
-        # de caller khong vo tinh sua state da luu. Khong loc khoa: hop dong cua
-        # layer nay la giu TOAN BO thuoc tinh cua tung clip Remotion.
-        try:
-            clip = json.loads(json.dumps(item, ensure_ascii=False))
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"Remotion clip {i + 1} khong phai JSON") from exc
-
-        kind = str(clip.get("type") or "")
-        # Layer tieng cua Remotion da bo: giong doc va nhac da co track rieng,
-        # de them mot duong tieng thu ba chi lam nguoi dung phai nho no o dau.
-        if kind == "audio":
-            continue
-        if kind not in REMOTION_TYPES:
-            raise ValueError(f"Remotion clip {i + 1}: type khong hop le")
-
-        # Plan cu dung frame + hop pixel. Doi mot lan tai day roi khong bao gio
-        # phai nghi toi nua; thieu buoc nay thi mo lai project cu la moi clip
-        # nhay ve giay 0 voi do dai 0.
-        if "at" not in clip and "from" in clip:
-            style = clip.get("style") if isinstance(clip.get("style"), dict) else {}
-            clip["at"] = num(clip.get("from"), 0, 0, 1e6) / fps
-            clip["dur"] = max(0.05, num(clip.get("durationInFrames"), fps, 1, 1e7) / fps)
-            # Hop cu neo goc TREN-TRAI, hop moi neo TAM: phai cong nua kich
-            # thuoc vao, khong thi moi clip cu nhay len goc trai tren.
-            ow = num(style.get("width"), doc["width"], 1, 1e6)
-            oh = num(style.get("height"), 0, 0, 1e6)
-            clip["x"] = (num(style.get("x"), 0, -1e6, 1e6) + ow / 2) \
-                / doc["width"] * 100
-            clip["y"] = (num(style.get("y"), 0, -1e6, 1e6) + oh / 2) \
-                / doc["height"] * 100
-            clip["scale"] = ow / doc["width"] * 100
-            clip["anim_in"] = clip.get("motion") or "none"
-            clip["adur"] = max(0.05, num(clip.get("motionFrames"), 15, 1, 1e6) / fps)
-            for dead in ("from", "durationInFrames", "motion", "motionFrames",
-                         "style", "trimBefore", "volume"):
-                clip.pop(dead, None)
-
-        clip["at"] = round(num(clip.get("at"), 0, 0, 24 * 3600), 3)
-        clip["dur"] = round(num(clip.get("dur"), 3, 0.05, 24 * 3600), 3)
-        clip["lane"] = int(num(clip.get("lane"), 0, 0, 50))
-        clip["x"] = round(num(clip.get("x"), 50, -200, 300), 3)
-        clip["y"] = round(num(clip.get("y"), 50, -200, 300), 3)
-        clip["scale"] = round(num(clip.get("scale"), 60, 1, 400), 3)
-        clip["round"] = round(num(clip.get("round"), 0, 0, 50), 3)
-        clip["adur"] = round(num(clip.get("adur"), 0.5, 0.05, 10), 3)
-        anim = clip.get("anim_in") or "none"
-        if anim not in REMOTION_MOTIONS:
-            raise ValueError(f"Remotion clip {i + 1}: hieu ung khong hop le")
-        clip["anim_in"] = anim
-        if kind == "element" and not str(clip.get("el") or "").strip():
-            raise ValueError(f"Remotion clip {i + 1}: thieu element")
-        clean.append(clip)
-
-    # Thu tu mang CHINH LA thu tu chong lop, dung nep cua b-roll va the chu.
-    clean.sort(key=lambda c: (c["lane"], c["at"]))
-    doc["layers"] = clean
-    doc.pop("durationInFrames", None)     # do dai suy tu clip, khong luu rieng
-    return doc
-
-
-def remotion_default(total=5.0):
-    return normalize_remotion({
-        "initialized": True,
-        "width": 1080,
-        "height": 1920,
-        "fps": 30,
-        "background": "transparent",
-        "layers": [],
-    })
-
-
-def remotion_manifest(folder, raw):
-    """Manifest render: quy % + giay cua ban dung ra pixel + frame cua engine.
-
-    Day la cho DUY NHAT biet ca hai he don vi. Ban dung khong bao giờ thay
-    frame, con engine khong bao gio thay %.
-    """
-    doc = normalize_remotion(raw)
-    if not doc or not doc["layers"]:
-        return None
-    fps, W, H = doc["fps"], doc["width"], doc["height"]
-    out = {k: doc[k] for k in ("width", "height", "fps", "background")}
-    layers, end = [], 1
-
-    for i, item in enumerate(doc["layers"]):
-        clip = dict(item)
-        kind = clip["type"]
-        w = W * clip["scale"] / 100
-        h = None                          # None = tu cao theo noi dung
-
-        if kind == "text":
-            if not isinstance(clip.get("text"), str):
-                raise ValueError(f"Remotion clip {i + 1}: thieu text")
-        elif kind == "element":
-            el = element_by_slug(clip["el"])
-            if not el:
-                raise ValueError(
-                    f"Remotion clip {i + 1}: khong co element '{clip['el']}'")
-            h = w * (el["height"] or 1) / (el["width"] or 1)
-        else:
-            src = str(clip.get("src") or "").strip()
-            if not src:
-                raise ValueError(f"Remotion clip {i + 1}: chua chon source")
-            p = Path(src).expanduser()
-            if not p.is_absolute():
-                p = folder / p
-            p = p.resolve()
-            if not p.is_file():
-                raise ValueError(f"Remotion clip {i + 1}: khong thay {src}")
-            clip["src"] = str(p)
-            # Hop phai dung ti le anh that, khong thi anh bi ep meo — dung
-            # nguon so do ma b-roll dang dung.
-            try:
-                iw, ih = ENGINE.dims_of(p)
-            except Exception:
-                iw = ih = 0
-            h = w * ih / iw if iw and ih else w
-
-        frm = int(round(clip["at"] * fps))
-        dur = max(1, int(round(clip["dur"] * fps)))
-        side = min(w, h) if h else w
-        style = {
-            "x": round(W * clip["x"] / 100, 2),
-            "y": round(H * clip["y"] / 100, 2),
-            "width": round(w, 2),
-            "borderRadius": round(clip["round"] / 100 * side, 2),
-            "zIndex": i,
-        }
-        if h:
-            style["height"] = round(h, 2)
-        for dead in ("at", "dur", "lane", "x", "y", "scale", "round",
-                     "anim_in", "adur"):
-            clip.pop(dead, None)
-        clip.update({
-            "from": frm,
-            "durationInFrames": dur,
-            "motion": item["anim_in"],
-            "motionFrames": max(1, int(round(item["adur"] * fps))),
-            "centered": True,
-            "style": style,
-        })
-        layers.append(clip)
-        end = max(end, frm + dur)
-
-    out["layers"] = layers
-    # Composite trong suot khong can encode phan rong sau clip cuoi. Timeline
-    # chinh van giu nguyen do dai; overlay WebM ngan hon se tu het hieu luc.
-    out["durationInFrames"] = end
-    return out
-
-
-def remotion_progress(line):
-    """Doi log Remotion thanh tien do 0..0.82 cua mot folder.
-
-    Render frame trong Chrome thuong ngan; encode VP8 alpha moi la buoc dai.
-    Neu nen ca hai vao 4% nhu truoc, UI co the dung mot so hon 10 phut du log
-    van tang deu. Danh 5% cho render frame va 77% cho encode de thanh phan anh
-    dung cong viec that dang dien ra.
-    """
-    match = REMOTION_PROGRESS_RE.search(line)
-    if not match:
-        return None
-    phase, done, total = match.groups()
-    total = int(total)
-    if total <= 0:
-        return None
-    ratio = min(1.0, max(0.0, int(done) / total))
-    return (0.05 + 0.77 * ratio) if phase == "Encoded" else 0.05 * ratio
-
-
 def save_plan(folder, plan, hook=MISSING, clips=None, nguon=MISSING,
               music_auto=None, voice_db=MISSING, voice_speed=MISSING,
-              layers=MISSING, remotion=MISSING):
+              layers=MISSING):
     old_doc = read_plan_doc(folder)
     # Autosave phai giu nguyen can cuoc o DAU _plan.json. Mat hai khoa nay thi
     # lan reload ke tiep folder tu mat quyen load timeline.
@@ -7893,10 +8580,6 @@ def save_plan(folder, plan, hook=MISSING, clips=None, nguon=MISSING,
         doc["layers"] = keep
     elif old_doc.get("layers"):
         doc["layers"] = old_doc["layers"]
-    if remotion is not MISSING:
-        doc["remotion"] = normalize_remotion(remotion) if remotion else None
-    elif "remotion" in old_doc:
-        doc["remotion"] = old_doc["remotion"]
     # Co mat trong 'clips' (ke ca mang rong) la ghi de — xoa het clip cua mot
     # track phai luu duoc, neu khong lan mo lai clip cu song day.
     if clips and clips.get("voice") is not None:
@@ -8229,38 +8912,20 @@ def vieneu_profiles():
     return out
 
 
-# Lam sang giong: nang dai tren cua giong doc cho no "mo" ra, hop tin tuc.
-# Ba khau, bo mot khau la hong mot viec khac:
-#   highshelf  nang deu tu 3.5 kHz len — phan than cua do sang
-#   aexciter   de ra hai am moi o dai cao, thu highshelf mot minh khong tao duoc
-#   deesser    siet lai chinh cho vua boost, khong thi `s` / `x` / `ch` gat
-# Do tren giong Ngan (F0 109 Hz): dai 4-10 kHz -21.3 -> -18.2 dB, tam pho
-# 892 -> 1142 Hz, dinh -3.15 -> -2.02 dBFS (con xa nguong xen).
-BRIGHT_AF = ("highshelf=f=3500:g=3.5,"
-             "aexciter=amount=1.1:drive=5:freq=7500,"
-             "deesser=i=0.35")
-
-# Chi nhung giong nam trong day nay moi duoc lam sang. Day KHONG phai mot buoc
-# hau ky chung: moi giong mot pho khac nhau, ap deu la giong nu (tam pho 1830,
-# gap doi giong nam) bi day dai xi len them 5.1 dB va nghe gat.
-BRIGHT_VOICES = {"Ngạn"}
-
-
-def bright_af(voice):
-    """Chuoi filter lam sang cho `voice`, chuoi rong neu giong do giu nguyen."""
-    name = unicodedata.normalize("NFC", str(voice or ""))
-    return BRIGHT_AF if name in BRIGHT_VOICES else ""
+# Hau ky rieng tung giong nam o voice_tone.py — mot bang dung chung voi repo
+# Video Audio. Sua giong o do, dung dinh nghia lai o day.
+from voice_tone import BRIGHT_AF, HIGH_CLEAR_AF, VOICE_AF, voice_af  # noqa: E402,F401
 
 
 def polish_wav(src, dest, speed, voice=None):
-    """Hau ky WAV vua doc xong: lam sang (neu giong can) roi doi toc do.
+    """Hau ky WAV vua doc xong: filter rieng cua giong (neu co) roi doi toc do.
 
     Gop mot luot ffmpeg de khong ma hoa hai lan. `atempo` doi toc do ma khong
     doi cao do, 0.5-2 khop thanh truot UI. Khong co viec gi phai lam thi tra
     lai chinh `src`.
     """
     sp = max(0.5, min(2.0, float(speed or 1.0)))
-    chain = [f for f in (bright_af(voice),
+    chain = [f for f in (voice_af(voice),
                          f"atempo={sp}" if abs(sp - 1.0) > 1e-6 else "") if f]
     if not chain:
         return src
@@ -8332,8 +8997,8 @@ def tts_vieneu(job, setp, tmp, text, voice, speed):
     if not raw_wav.is_file() or raw_wav.stat().st_size < 1000:
         raise RuntimeError("VieNeu khong tao duoc file voice hop le.")
     setp(94)
-    if bright_af(voice):
-        log(job, f"lam sang giong {voice}: {BRIGHT_AF}")
+    if voice_af(voice):
+        log(job, f"hau ky giong {voice}: {voice_af(voice)}")
     return polish_wav(raw_wav, tmp / "voice.wav", speed, voice)
 
 
@@ -8349,7 +9014,9 @@ def resolve_profile(job, profile):
     profs = voice_profiles()
     if any(p["id"] == profile and p["ok"] for p in profs):
         return profile
-    alt = next((p for p in profs if p["ok"]), None)
+    ok = [p for p in profs if p["ok"]]
+    alt = next((p for p in ok if p["id"] == LINK_TTS_PROFILE),
+               ok[0] if ok else None)
     if not alt:
         raise RuntimeError(tts_status()["why"] or "Khong co giong doc nao dung duoc.")
     log(job, f"! khong co giong '{profile}', dung '{alt['label']}' thay the")
@@ -9093,7 +9760,14 @@ def scan_folder(folder):
              if isinstance(c, dict)
              and (folder / str(c.get("src") or "")).is_file()]
     texts = [c for c in (saved.get("text") or []) if isinstance(c, dict)]
+    notes, original = alt_load(folder), from_article(folder)
+    try:
+        cached_tl = json.loads((folder / TL_FILE).read_text("utf-8"))
+        voice_timeline = {k: cached_tl.get(k, []) for k in ("words", "segments")}
+    except (OSError, ValueError):
+        voice_timeline = {}
     return {
+        "voice_timeline": voice_timeline,
         "path": str(folder),
         "name": folder.name,
         "hook": str(hook) if hook else None,
@@ -9104,6 +9778,10 @@ def scan_folder(folder):
         "voices": [{"src": p.name, "path": str(p)} for p in voices],
         "musics": [{"src": p.name, "path": str(p)} for p in musics],
         "sources": [str(s) for s in sources],
+        "source_meta": {p.name: {"origin": "article" if p.name in original
+                                  else "external" if p.name in notes else "local",
+                                  "caption": notes.get(p.name, "")}
+                        for p in sources},
         "n_img": sum(1 for s in sources if ENGINE.is_img(s)),
         "n_vid": sum(1 for s in sources if not ENGINE.is_img(s)),
         # Chi _plan.json co ma do nut Tao project sinh ra moi mo timeline. Noi dung
@@ -9248,76 +9926,14 @@ def run_one(job, folder, opts, index, count):
             broll = saved.get("broll") or []
         if texts is None:
             texts = saved.get("text") or []
-        remotion = (opts.get("remotion") if explicit_plan
-                    else saved.get("remotion"))
         if "broll" in off:
             broll = []
         if "text" in off:
             texts = []
-        if "remotion" in off:
-            remotion = None
         # Layer Nen tat mat: bo anh bg* di, engine ve lai vien blur.
         if "bg" in off:
             opts = dict(opts, no_bg=True)
 
-        # Container Remotion la mot composite trong suot nam tren B-roll va
-        # duoi layer Chu. Chi nhanh nay moi import bridge va khoi dong Node;
-        # project khong khoi tao Remotion di thang duong ffmpeg cu.
-        rmanifest = remotion_manifest(folder, remotion) if remotion else None
-        if rmanifest:
-            import remotion_bridge as bridge
-            rjson = tmp / "remotion-manifest.json"
-            rout = tmp / "remotion-layer.webm"
-            rjson.write_text(json.dumps(rmanifest, ensure_ascii=False),
-                             encoding="utf-8")
-            log(job, "Remotion: dung composite layer...")
-
-            def remotion_proc(proc):
-                job["proc"] = proc
-
-            remotion_log_state = {"phase": "", "percent": -1}
-
-            def remotion_line(line):
-                # Node bao tung frame. Cap nhat progress o moi dong de UI
-                # khong nam im 0%; log thi chi giu mot dong moi 1% de tranh
-                # hang nghin dong giong nhau chiem lock va day mat loi that.
-                progress = remotion_progress(line)
-                match = REMOTION_PROGRESS_RE.search(line)
-                if progress is not None:
-                    bar(progress)
-                if match:
-                    phase, done, total = match.groups()
-                    percent = round(100 * int(done) / max(1, int(total)))
-                    if (phase == remotion_log_state["phase"]
-                            and percent == remotion_log_state["percent"]
-                            and int(done) != int(total)):
-                        return
-                    remotion_log_state.update(phase=phase, percent=percent)
-                log(job, "[remotion] " + line)
-
-            try:
-                bridge.render_manifest_streaming(
-                    rjson, rout, on_process=remotion_proc,
-                    on_line=remotion_line)
-            except subprocess.CalledProcessError:
-                # /api/cancel ket thuc ca process group Node/Chrome. Phan biet
-                # dung chu dong voi mot loi render that de UI hien dung trang thai.
-                if job.get("cancel"):
-                    raise Cancelled()
-                raise
-            finally:
-                job["proc"] = None
-            if job.get("cancel"):
-                raise Cancelled()
-            lane = max((int(c.get("lane") or 0) for c in broll), default=-1) + 1
-            broll = list(broll) + [{
-                "src": str(rout), "at": 0, "in": 0,
-                "dur": rmanifest["durationInFrames"] / rmanifest["fps"],
-                "x": 50, "y": 50, "scale": 100, "lane": lane,
-                "anim_in": "none", "anim_out": "none", "adur": 0.2,
-                "volume_db": 0, "alpha": True,
-            }]
-            bar(0.82)
         broll = [c for c in broll if (folder / str(c.get("src") or "")).is_file()]
         text_plan = ensure_texts(job, folder, texts)
 
@@ -9348,9 +9964,7 @@ def run_one(job, folder, opts, index, count):
                       opts.get("voice_db", MISSING),
                       layers=(opts.get("layers")
                               if isinstance(opts.get("layers"), dict)
-                              else MISSING),
-                      remotion=(opts.get("remotion")
-                                if "remotion" in opts else MISSING))
+                              else MISSING))
         # Tat layer Canh chinh: render ra video khong co canh nao (chi con chu /
         # b-roll / nen). Phai lam SAU save_plan — mắt la cong tac hien thi, khong
         # duoc phep xoa canh khoi _plan.json cua nguoi dung.
@@ -9447,13 +10061,8 @@ def run_one(job, folder, opts, index, count):
             # nhat cua lan render.
             if scenes_total and not encoding:
                 ratio = min(1.0, scenes_done / scenes_total)
-                if rmanifest:
-                    # Remotion da chiem 0..82%; dung canh chinh noi tiep 82..90
-                    # chu khong duoc keo thanh tien do lui ve dau.
-                    bar(0.82 + 0.08 * ratio)
-                else:
-                    # Duong ffmpeg cu van giu nguyen 0..82, tron/encode phan con.
-                    bar(0.82 * ratio)
+                # Canh chiem 0..82, tron/encode phan con.
+                bar(0.82 * ratio)
         code = proc.wait()
         job["proc"] = None
         if code != 0:
@@ -9869,10 +10478,6 @@ PAGE = r"""<!doctype html>
                           aria-selected="false" aria-controls="paneTrans"
                           title="Thư viện chuyển cảnh — kéo vào vạch giữa hai cảnh">Chuyển cảnh<span
                           class="tabn" id="txcount"></span></button>
-                  <button class="ptab" id="tabEl" role="tab"
-                          aria-selected="false" aria-controls="paneEl"
-                          title="Thư viện element Remotion — kéo thẳng xuống track Remotion">Element<span
-                          class="tabn" id="elcount"></span></button>
                 </div>
                 <div class="pane" id="paneProp" role="tabpanel">
                 <!-- Chi con thanh CAN LE o day: no doi cho dat cua clip tren
@@ -9888,12 +10493,6 @@ PAGE = r"""<!doctype html>
                 <div class="pane off" id="paneTrans" role="tabpanel">
                   <div class="txhead" id="txhead"></div>
                   <div class="txlist" id="txlist"></div>
-                </div>
-                <!-- Thu vien element Remotion. Keo mot o xuong track Remotion
-                     la ra mot clip ngay tai cho tha — khong qua buoc chon nao. -->
-                <div class="pane off" id="paneEl" role="tabpanel">
-                  <div class="txhead" id="elhead"></div>
-                  <div class="ellist" id="ellist"></div>
                 </div>
               </div>
             </aside>
@@ -9957,8 +10556,6 @@ PAGE = r"""<!doctype html>
                      title="Sửa chữ / mẫu hook"><div class="labtop"><b data-ico="hook"><span>Hook</span></b><span class="labtools" data-lay="hook"></span></div><s id="nhook"></s></div><div class="body" id="t-hook"></div></div>
               <div class="trk txt" data-t="text"><div class="lab lab-btn" onclick="addText()"
                      title="Thêm một thẻ chữ"><div class="labtop"><b data-ico="txt"><span>Chữ</span><i class="labadd" data-ico="plus"></i></b><span class="labtools" data-lay="text"></span></div><s id="ntxt"></s></div><div class="body" id="t-txt"></div></div>
-              <div class="trk rem" data-t="remotion"><div class="lab lab-btn" onclick="remotionLayerClick()"
-                     title="Khởi tạo / mở container Remotion"><div class="labtop"><b data-ico="layers"><span>Remotion</span></b><span class="labtools" data-lay="remotion"></span></div><s id="nrem"></s></div><div class="body" id="t-remotion"></div></div>
               <div class="trk br"  data-t="broll"><div class="lab lab-btn" onclick="addBroll()"
                      title="Thêm ảnh B-roll"><div class="labtop"><b data-ico="layers"><span>B-roll</span><i class="labadd" data-ico="plus"></i></b><span class="labtools" data-lay="broll"></span></div><s id="nbr"></s></div><div class="body" id="t-br"></div></div>
               <div class="trk src" data-t="src"><div class="lab lab-btn" onclick="pickSrc()"
@@ -10157,7 +10754,8 @@ class Handler(BaseHTTPRequestHandler):
                 for _ in range(50):
                     state = automation_lock_public(folder)
                     rev = project_revision(folder)
-                    payload = json.dumps({"revision": rev, "lock": state},
+                    payload = json.dumps({"revision": rev, "lock": state,
+                                          "timeline": timeline_events(folder)},
                                          ensure_ascii=False)
                     if payload != last:
                         self.wfile.write(("event: project\ndata: " + payload
@@ -10226,15 +10824,6 @@ class Handler(BaseHTTPRequestHandler):
                     # Danh sach ti le cat cua b-roll doc thang tu ENGINE, khong
                     # chep tay sang JS — them mot ti le thi chi sua mot cho.
                     "crops": list(ENGINE.CROPS),
-                    # Layer Remotion: chi la BANG KHAI (loai clip + preset
-                    # chuyen dong), khong danh thuc Node. Duong duy nhat goi
-                    # engine van la /api/remotion-init.
-                    "remotion": {"types": sorted(REMOTION_TYPES),
-                                 "motions": list(REMOTION_MOTIONS),
-                                 "motion_lbl": REMOTION_MOTION_LBL,
-                                 # Thu vien element: keo thang tu day xuong
-                                 # timeline, khong qua mot buoc chon nao.
-                                 "elements": remotion_elements()},
                     # Chuyen canh: ten lay tu chinh ffmpeg tren may nay, nhan
                     # tieng Viet lay tu TRANS_LBL — xem trans_catalog().
                     "trans": trans_catalog(),
@@ -10474,7 +11063,6 @@ class Handler(BaseHTTPRequestHandler):
                                        "nguon": saved.get("nguon"),
                                        "broll": broll, "bvids": bvids,
                                        "text": saved.get("text") or [],
-                                       "remotion": saved.get("remotion"),
                                        "music_auto": saved.get("music_auto"),
                                        "voice_db": saved.get("voice_db", 0),
                                        "voice_total": round(vt, 3),
@@ -10803,8 +11391,7 @@ class Handler(BaseHTTPRequestHandler):
                           data["nguon"] if "nguon" in data else MISSING,
                           data.get("music_auto"),
                           data["voice_db"] if "voice_db" in data else MISSING,
-                          layers=(data["layers"] if "layers" in data else MISSING),
-                          remotion=(data["remotion"] if "remotion" in data else MISSING))
+                          layers=(data["layers"] if "layers" in data else MISSING))
                 saved = read_plan_doc(folder)
                 # Hook/Nguon thuong da duoc ve ngay khi sua, con Text chi ve
                 # luc render. Export CapCut phai tu du du ba lop ma khong bat
@@ -11000,37 +11587,8 @@ class Handler(BaseHTTPRequestHandler):
                           data.get("music_auto"),
                           data["voice_db"] if "voice_db" in data else MISSING,
                           layers=(data["layers"] if "layers" in data
-                                  else MISSING),
-                          remotion=(data["remotion"] if "remotion" in data
-                                    else MISSING))
+                                  else MISSING))
                 return self.send_json({"saved": True})
-            if u.path == "/api/remotion-init":
-                n = int(self.headers.get("Content-Length", 0))
-                data = json.loads(self.rfile.read(n) or b"{}")
-                folder = safe_path(data.get("folder", ""))
-                if not folder.is_dir() or not is_project(folder):
-                    return self.send_json({"error": "folder khong hop le"}, 400)
-                saved = read_plan_doc(folder).get("remotion")
-                if saved:
-                    # Layer da ton tai: tra state da luu, khong danh thuc Node
-                    # them mot lan chi vi UI bam lai vao nhan track.
-                    return self.send_json({"ready": True, "reused": True,
-                                           "remotion": normalize_remotion(saved)})
-                # Import LAZY o dung route khoi tao. /api/init, mo project va
-                # render ffmpeg thuong khong bao gio cham vao module nay.
-                import remotion_bridge as bridge
-                try:
-                    bridge.check_engine()
-                except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-                    return self.send_json({"error": f"Remotion chua san sang: {exc}"}, 400)
-                total = data.get("total", 5)
-                return self.send_json({
-                    "ready": True,
-                    "reused": False,
-                    "remotion": remotion_default(total),
-                    "types": sorted(REMOTION_TYPES),
-                    "motions": list(REMOTION_MOTIONS),
-                })
             if u.path == "/api/broll-add":
                 n = int(self.headers.get("Content-Length", 0))
                 data = json.loads(self.rfile.read(n) or b"{}")
@@ -11891,6 +12449,9 @@ def main():
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--host", default="127.0.0.1",
+                    help="Dia chi lang nghe. Mac dinh chi may nay. "
+                         "Dung 0.0.0.0 de mo cho thiet bi trong mang LAN.")
     ap.add_argument("--start", default=str(REPO_ROOT), help="Thu muc mo dau")
     ap.add_argument("--script", default=str(FILES_DIR / "engine" / "make_tiktok.py"))
     ap.add_argument("--outdir", default=None,
@@ -11987,9 +12548,15 @@ def main():
     hk, vn = hook_status(), vieneu_status()
 
     PUBLISHER = PublisherStore(REPO_ROOT / ".tiktok-publisher")
-    srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
+    srv = ThreadingHTTPServer((a.host, a.port), Handler)
     url = f"http://127.0.0.1:{a.port}"
     print(f"  make_tiktok web UI  ->  {url}")
+    if a.host not in ("127.0.0.1", "localhost"):
+        # Mo ra LAN thi in dia chi that de go tren dien thoai — dung bat nguoi
+        # dung tu di tra IP cua may.
+        print(f"  mang LAN       : http://{lan_ip()}:{a.port}  (host={a.host})")
+        print("  CANH BAO       : bat ky ai trong mang deu vao duoc, "
+              "khong co mat khau.")
     print(f"  repo root       : {REPO_ROOT}")
     print(f"  thu muc mo dau : {START_DIR}")
     print(f"  xuat ra        : {OUTDIR or 'ngay trong folder nguon'}")

@@ -93,7 +93,7 @@ class AutomationFillScenesTest(unittest.TestCase):
     def setUp(self):
         self.d = Path(tempfile.mkdtemp(prefix="autofill_", dir=ROOT))
         for n in ("a.jpg", "b.jpg", "c.jpg", "clip.mp4"):
-            (self.d / n).write_bytes(b"x")
+            (self.d / n).write_bytes(n.encode())
 
     def tearDown(self):
         shutil.rmtree(self.d, ignore_errors=True)
@@ -146,6 +146,52 @@ class AutomationFillScenesTest(unittest.TestCase):
             self.assertEqual(["only.jpg", "only.jpg"], [r["src"] for r in out])
         finally:
             shutil.rmtree(one, ignore_errors=True)
+
+    def test_strict_visual_scenes_stay_red(self):
+        """O da tim ba vong ma khong anh nao qua cong vision thi KHONG lap tam.
+
+        Lap bang mot tam anh khac cua bai chi doi anh khong lien quan nay lay
+        anh khong lien quan khac — nguoi dung chot: tha de o do.
+        """
+        out = webui.automation_fill_scenes(
+            self.d, [{"src": "a.jpg", "dur": 4},
+                     {"src": "", "dur": 4, "need": True, "strict_visual": True}],
+            {"clip.mp4": True})
+        self.assertEqual("", out[1]["src"])
+        self.assertTrue(out[1]["need"])
+        self.assertNotIn("filled", out[1])
+
+
+    def test_anh_cua_bai_van_lap_duoc_o_strict_visual(self):
+        """`strict_visual` chan lap bang anh NGOAI khong lien quan — no khong
+        duoc chan luon anh CUA BAI. Do tren bai BYD Dolphin 2026: ba anh cua
+        bai bi co nay chan het, roi video lap tron 15 o."""
+        (self.d / "_from_article.json").write_text('["a.jpg", "b.jpg"]', "utf-8")
+        out = webui.automation_fill_scenes(
+            self.d, [{"src": "", "dur": 5.0, "need": True, "strict_visual": True},
+                     {"src": "", "dur": 5.0, "need": True, "strict_visual": True}],
+            {"clip.mp4": True})
+        self.assertEqual({"a.jpg", "b.jpg"}, {r["src"] for r in out})
+        self.assertTrue(all(r.get("filled") for r in out))
+
+    def test_het_anh_cua_bai_thi_o_strict_visual_van_de_do(self):
+        (self.d / "_from_article.json").write_text('["a.jpg"]', "utf-8")
+        out = webui.automation_fill_scenes(
+            self.d, [{"src": "", "dur": 5.0, "need": True, "strict_visual": True},
+                     {"src": "", "dur": 5.0, "need": True, "strict_visual": True}],
+            {"clip.mp4": True})
+        self.assertEqual("a.jpg", out[0]["src"])
+        self.assertEqual("", out[1]["src"], "lap bang anh ngoai khong lien quan")
+        self.assertTrue(out[1]["need"])
+
+    def test_strict_visual_does_not_block_the_other_reds(self):
+        out = webui.automation_fill_scenes(
+            self.d, [{"src": "", "dur": 4, "need": True, "strict_visual": True},
+                     {"src": "", "dur": 4, "need": True}],
+            {"clip.mp4": True})
+        self.assertEqual("", out[0]["src"])
+        self.assertTrue(out[1]["src"])
+        self.assertTrue(out[1]["filled"])
 
     def test_does_not_mutate_input(self):
         scenes = [{"src": "", "dur": 4, "need": True}]
@@ -207,6 +253,40 @@ class AutomationExpandTest(unittest.TestCase):
 
     def setUp(self):
         self.job = {"log": []}
+        # Buoc 2a (tim clip) ra mang that. Bai kiem nay do vong lap tim ANH,
+        # nen chan no lai — va chan bang mock chu khong bang co: buoc do phai
+        # chay o duong that, quen chan la test treo o DuckDuckGo.
+        self.clips = mock.patch.object(webui, "topic_videos", return_value=[])
+        self.clips.start()
+        self.addCleanup(self.clips.stop)
+
+    def test_clips_are_looked_for_before_images(self):
+        order = []
+        with (mock.patch.object(webui, "topic_videos",
+                                side_effect=lambda *a, **k: order.append("clip")
+                                or ["clip.mp4"]),
+              mock.patch.object(webui, "related_article_sources",
+                                side_effect=lambda *a, **k: order.append("anh")
+                                or {"added": [], "total": 1, "target": 9}),
+              mock.patch.object(webui, "auto_sources",
+                                return_value={"added": [], "total": 1,
+                                              "target": 9})):
+            got = webui.automation_expand_sources(
+                self.job, "/x", "Xe container lao xuong vuc deo Bao Loc",
+                "cau mot dai bon chu.", "", 40.0)
+        self.assertEqual("clip", order[0])
+        self.assertIn("clip.mp4", got)
+
+    def test_clip_search_failure_does_not_kill_the_job(self):
+        with (mock.patch.object(webui, "topic_videos",
+                                side_effect=RuntimeError("yt-dlp chet")),
+              mock.patch.object(webui, "related_article_sources",
+                                return_value={"added": ["a.jpg"], "total": 9,
+                                              "target": 9})):
+            got = webui.automation_expand_sources(
+                self.job, "/x", "t", "cau mot dai bon chu.", "", 40.0)
+        self.assertEqual(["a.jpg"], got)
+        self.assertTrue(any("yt-dlp chet" in x for x in self.job["log"]))
 
     def test_stops_as_soon_as_target_is_met(self):
         calls = []
@@ -381,6 +461,126 @@ class SearchStatusTest(unittest.TestCase):
             st = webui.search_status()
         self.assertEqual("google", st["engine"])
         self.assertTrue(st["images"])
+
+
+class TopicVideoTest(unittest.TestCase):
+    """Buoc UU TIEN CLIP: tim video that cua su kien truoc khi tim anh.
+
+    Ba lo hong bai kiem nay bit:
+    1. Ket qua video cua bo tim bi bo khong — dung cai da xay ra: `v.js` tra
+       ve 12 clip moi cau tim, con `auto_sources()` chi doc `images`.
+    2. Tai bua: mot livestream 3 tieng hay mot GIF 3 giay deu khong dung duoc,
+       ma tai ve roi moi biet thi mat vai tram MB.
+    3. Tim clip hong lam chet ca bai — no chi la buoc CONG THEM.
+    """
+
+    def video(self, **kw):
+        row = {"kind": "video", "page": "https://youtu.be/a", "title":
+               "Hien truong xe container lao xuong vuc deo Bao Loc",
+               "dur": "1:20", "_rel": 0.9}
+        row.update(kw)
+        return row
+
+    def run_topic(self, videos, grab=None, **kw):
+        got = []
+
+        def fake_grab(folder, url, **_kw):
+            got.append(url)
+            if grab:
+                return grab(folder, url)
+            dest = Path(folder) / f"clip-{len(got)}.mp4"
+            dest.write_bytes(b"x")
+            return dest
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (mock.patch.object(webui, "find_sources",
+                                    return_value={"videos": videos}),
+                  mock.patch.object(webui, "grab_search_video", fake_grab)):
+                added = webui.topic_videos(tmp, ["xe container lao xuong vuc"],
+                                           **kw)
+            return added, got
+
+    def test_downloads_the_matching_clip(self):
+        added, urls = self.run_topic([self.video()])
+        self.assertEqual(1, len(added))
+        self.assertEqual(["https://youtu.be/a"], urls)
+
+    def test_stops_at_the_budget(self):
+        rows = [self.video(page=f"https://youtu.be/{i}") for i in range(6)]
+        added, _ = self.run_topic(rows, want=2)
+        self.assertEqual(2, len(added))
+
+    def test_too_short_and_too_long_clips_are_never_downloaded(self):
+        rows = [self.video(page="https://youtu.be/s", dur="0:03"),
+                self.video(page="https://youtu.be/l", dur="3:20:00")]
+        added, urls = self.run_topic(rows)
+        self.assertEqual([], added)
+        self.assertEqual([], urls)
+
+    def test_unknown_duration_is_still_tried(self):
+        """Bao Viet thuong khong tra `dur` — "khong biet" khong phai "loai"."""
+        added, _ = self.run_topic([self.video(dur="")])
+        self.assertEqual(1, len(added))
+
+    def test_off_topic_clip_is_skipped(self):
+        rows = [self.video(title="Ban thang dep nhat vong 12", _rel=0.9)]
+        added, urls = self.run_topic(rows)
+        self.assertEqual([], urls, "clip lac chu de van bi tai ve")
+        self.assertEqual([], added)
+
+    def test_download_error_moves_on_to_the_next_clip(self):
+        def boom(folder, url):
+            if url.endswith("a"):
+                raise RuntimeError("403")
+            dest = Path(folder) / "clip.mp4"
+            dest.write_bytes(b"x")
+            return dest
+
+        rows = [self.video(), self.video(page="https://youtu.be/b")]
+        added, urls = self.run_topic(rows, grab=boom)
+        self.assertEqual(2, len(urls))
+        self.assertEqual(1, len(added))
+
+    def test_search_failure_is_not_fatal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(webui, "find_sources",
+                                   side_effect=RuntimeError("DDG anomaly")):
+                self.assertEqual([], webui.topic_videos(tmp, ["x"]))
+
+    def test_clip_seconds_reads_both_shapes(self):
+        self.assertEqual(200.0, webui.clip_seconds("3:20"))
+        self.assertEqual(3723.0, webui.clip_seconds("1:02:03"))
+        self.assertEqual(0.0, webui.clip_seconds(""))
+        self.assertEqual(0.0, webui.clip_seconds("mot phut"))
+
+
+class DomainGateTest(unittest.TestCase):
+    """Cong loc chu de xe/giao thong o lop bo tim (`media_topic_ok`)."""
+
+    def test_off_beat_image_is_dropped(self):
+        item = {"title": "Ban thang cua tuyen Viet Nam",
+                "page": "https://x.vn/bong-da/ban-thang"}
+        self.assertFalse(webui.media_topic_ok(item, "tai nan xe container"))
+
+    def test_on_beat_image_passes(self):
+        item = {"title": "Hien truong xe container lao xuong vuc",
+                "page": "https://x.vn/tai-nan"}
+        self.assertTrue(webui.media_topic_ok(item, "tai nan xe container"))
+
+    def test_result_without_a_title_is_not_thrown_away(self):
+        self.assertTrue(webui.media_topic_ok({"title": "", "page": ""},
+                                             "tai nan xe container"))
+
+    def test_query_outside_the_beat_is_untouched(self):
+        item = {"title": "Gia vang hom nay", "page": "https://x.vn/vang"}
+        self.assertTrue(webui.media_topic_ok(item, "gia vang trong nuoc"))
+
+    def test_on_beat_result_ranks_above_a_bare_word_match(self):
+        items = [{"title": "tai nan lao dong trong nha may"},
+                 {"title": "tai nan xe container tren cao toc"}]
+        webui.rank_media(items, "tai nan xe container", None)
+        self.assertEqual("tai nan xe container tren cao toc",
+                         items[0]["title"])
 
 
 class ClaimRankingTest(unittest.TestCase):
@@ -563,8 +763,17 @@ class BuildArticleTimelineTest(unittest.TestCase):
             return webui.build_article_timeline(
                 self.d, self.plan, webui.timeline_load(self.d), **kw)
 
+    def bare(self):
+        """Mot project KHONG co anh nao — de con o do that su."""
+        d = Path(tempfile.mkdtemp(prefix="autobare_", dir=ROOT))
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        webui.init_project(d)
+        fake_voice_timeline(d)
+        return d
+
     def test_runs_the_five_steps_in_order(self):
         seen = []
+        d = self.bare()
         with (mock.patch.object(webui, "automation_expand_sources",
                                 side_effect=lambda *a, **k: seen.append("expand") or []),
               mock.patch.object(webui, "scene_sources",
@@ -574,10 +783,193 @@ class BuildArticleTimelineTest(unittest.TestCase):
                                 side_effect=lambda f, s, v=None: seen.append("fill") or s),
               mock.patch.object(webui, "automation_motions",
                                 side_effect=lambda f, s, seed=None: seen.append("motion") or s)):
-            webui.build_article_timeline(self.d, self.plan,
-                                         webui.timeline_load(self.d))
+            webui.build_article_timeline(d, [{"src": "", "in": 0.0, "dur": 12.0}],
+                                         webui.timeline_load(d))
         self.assertEqual("expand", seen[0])
         self.assertEqual("motion", seen[-1])
+
+    def test_khong_ra_ngoai_tim_khi_media_cua_bai_da_du(self):
+        """Thu tu nguoi dung chot: dung HET tu lieu cua bai truoc, thieu moi
+        ra ngoai. Truoc day buoc tim ngoai chay DAU TIEN — bai nao cung tai ve
+        ba clip YouTube va mot nam anh truoc khi biet minh thieu bao nhieu."""
+        with mock.patch.object(webui, "weak_scenes", return_value=0), \
+                mock.patch.object(webui, "automation_expand_sources") as expand:
+            self.build(expand=True)
+        expand.assert_not_called()
+
+    def test_anh_chi_khop_mot_tu_chung_KHONG_tinh_la_du(self):
+        """Bo ghep xoa `need` cho ca canh lap-cho-day, nen dem `need` ra ket
+        luan "du" ngay ca khi 8 anh trai 18 canh. Do tren bai "7 mau PHEV":
+        sau canh cung diem 2,099 — dung san, tuc chi trung MOT tu chung ma
+        moi anh trong bai deu co."""
+        scenes = [{"src": "a.jpg", "dur": 4.0} for _ in range(6)]
+        stat = {"scene_matches": [
+            {"index": i, "quality": "MATCH", "match_score": 2.099}
+            for i in range(6)]}
+        self.assertEqual(6, webui.weak_scenes(scenes, stat))
+
+    def test_khop_that_thi_khong_tinh_la_thieu(self):
+        scenes = [{"src": "a.jpg", "dur": 4.0} for _ in range(3)]
+        stat = {"scene_matches": [
+            {"index": 0, "quality": "MATCH", "match_score": 7.8},
+            {"index": 1, "quality": "PINNED", "match_score": 1.0},
+            {"index": 2, "quality": "FALLBACK", "match_score": 0.0}]}
+        self.assertEqual(1, webui.weak_scenes(scenes, stat))
+
+    def test_o_do_van_tinh_la_thieu_du_khong_co_scene_matches(self):
+        scenes = [{"src": "", "dur": 4.0, "need": True},
+                  {"src": "a.jpg", "dur": 4.0}]
+        self.assertEqual(1, webui.weak_scenes(scenes, {}))
+
+    def test_van_ra_ngoai_tim_khi_bai_khong_du_anh(self):
+        d = self.bare()
+        with (mock.patch.object(webui, "automation_expand_sources",
+                                return_value=[]) as expand,
+              mock.patch.object(webui, "scene_sources",
+                                return_value={"added": []})):
+            webui.build_article_timeline(d, [{"src": "", "in": 0.0, "dur": 12.0}],
+                                         webui.timeline_load(d))
+        expand.assert_called_once()
+
+
+    def test_on_step_bao_ra_tung_moc_chu_khong_doi_toi_luc_xong(self):
+        """Nguoi mo project giua chung phai thay moc cat canh hien ra TRUOC,
+        roi tung o dan co hinh — khong phai mot man hinh trong toi luc xong."""
+        seen = []
+        d = self.bare()
+        with mock.patch.object(webui, "automation_expand_sources", return_value=[]), \
+                mock.patch.object(webui, "scene_sources",
+                                  return_value={"added": []}):
+            webui.build_article_timeline(
+                d, [{"src": "", "in": 0.0, "dur": 12.0}],
+                webui.timeline_load(d),
+                on_step=lambda rows, stage, scene=None, asset=None:
+                    seen.append((stage, len(rows or []))))
+        stages = [x[0] for x in seen]
+        self.assertIn("Đã cắt cảnh theo lời đọc", stages)
+        self.assertEqual("Đã dựng xong timeline", stages[-1])
+        self.assertGreater(len(seen), 2, "chi bao mot lan la khong realtime")
+        self.assertTrue(all(n > 0 for _, n in seen), "bao ra timeline rong")
+
+    def test_on_step_hong_khong_lam_hong_bai(self):
+        """Ban giao tien do la thu phu — no khong duoc chan dung mot bai dang
+        dung."""
+        d = self.bare()
+        with mock.patch.object(webui, "automation_expand_sources", return_value=[]), \
+                mock.patch.object(webui, "scene_sources",
+                                  return_value={"added": []}):
+            scenes, info = webui.build_article_timeline(
+                d, [{"src": "", "in": 0.0, "dur": 12.0}],
+                webui.timeline_load(d),
+                on_step=lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
+        self.assertTrue(scenes)
+
+    def test_scene_sources_danh_dau_canh_roi_toi_file(self):
+        """Thu tu quan trong: danh dau O truoc (may bat dau lam), roi moi toi
+        FILE (da tim duoc, dang ghim vao o do)."""
+        marks = []
+
+        def fake(folder, q, **kw):
+            return {"added": ["anh-1.jpg"], "total": 1, "target": 1}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old = webui.auto_sources
+            webui.auto_sources = fake
+            try:
+                webui.scene_sources(
+                    tmp, [{"index": 3, "at": 0.0, "dur": 4.0,
+                           "voice": "Container lao xuong vuc o deo Bao Loc"}],
+                    "Tai nan deo Bao Loc", use_ai=False,
+                    on_mark=lambda **kw: marks.append(kw))
+            finally:
+                webui.auto_sources = old
+        self.assertEqual({"scene": [3], "asset": []}, marks[0])
+        self.assertEqual({"scene": [3], "asset": ["anh-1.jpg"]}, marks[1])
+        self.assertEqual({"scene": [], "asset": []}, marks[-1],
+                         "xong roi ma van con dau -> animation khong tat")
+
+
+    def test_bai_co_video_rieng_thi_KHONG_ra_ngoai_tim(self):
+        """Luat nguoi dung chot: dung HET source trong bai truoc.
+
+        Do tren bai BYD Dolphin 2026: 3 anh + video 51s phu 13/14 canh, thieu
+        dung MOT o — va o do keo ca bai di tai ba clip YouTube."""
+        d = self.bare()
+        (d / "bai-01.mp4").write_bytes(b"video gia")
+        (d / "_from_article.json").write_text('["bai-01.mp4"]', "utf-8")
+        with mock.patch.object(webui, "video_blocks", return_value=(
+                [{"src": "bai-01.mp4", "dur": 12.0, "in": 0,
+                  "from_video": True, "role": "mid"}], 0.0, {})), \
+                mock.patch.object(webui, "probe_duration", return_value=51.0), \
+                mock.patch.object(webui, "weak_scenes", return_value=3), \
+                mock.patch.object(webui, "automation_expand_sources") as expand, \
+                mock.patch.object(webui, "scene_sources",
+                                  return_value={"added": []}):
+            webui.build_article_timeline(
+                d, [{"src": "", "in": 0.0, "dur": 12.0}],
+                webui.timeline_load(d))
+        expand.assert_not_called()
+
+    def test_bai_co_video_rieng_thi_khong_dat_hang_tung_canh(self):
+        """Buoc 4 cung la mot duong RA MANG — gac moi buoc 2b thi no van tai
+        anh ngoai ve. Do la thu da xay ra: log noi "media cua bai du cho ca
+        timeline" ngay tren hai dong "canh 0 <- image-29.png"."""
+        d = self.bare()
+        (d / "bai-01.mp4").write_bytes(b"video gia")
+        (d / "_from_article.json").write_text('["bai-01.mp4"]', "utf-8")
+        with mock.patch.object(webui, "video_blocks", return_value=(
+                [{"src": "bai-01.mp4", "dur": 12.0, "in": 0,
+                  "from_video": True, "role": "mid"}], 0.0, {})), \
+                mock.patch.object(webui, "probe_duration", return_value=51.0), \
+                mock.patch.object(webui, "weak_scenes", return_value=3), \
+                mock.patch.object(webui, "automation_expand_sources"), \
+                mock.patch.object(webui, "scene_sources") as scene:
+            webui.build_article_timeline(
+                d, [{"src": "", "in": 0.0, "dur": 12.0}],
+                webui.timeline_load(d))
+        scene.assert_not_called()
+
+    def test_bai_khong_co_video_thi_van_ra_ngoai_tim(self):
+        """Thieu that thi van phai tim — luat tren khong duoc bien thanh
+        "khong bao gio tim ngoai"."""
+        d = self.bare()
+        with mock.patch.object(webui, "automation_expand_sources",
+                               return_value=[]) as expand, \
+                mock.patch.object(webui, "scene_sources",
+                                  return_value={"added": []}):
+            webui.build_article_timeline(
+                d, [{"src": "", "in": 0.0, "dur": 12.0}],
+                webui.timeline_load(d))
+        expand.assert_called_once()
+
+    def test_video_qua_ngan_khong_tinh_la_phu_duoc(self):
+        d = self.bare()
+        (d / "bai-01.mp4").write_bytes(b"video gia")
+        (d / "_from_article.json").write_text('["bai-01.mp4"]', "utf-8")
+        with mock.patch.object(webui, "probe_duration", return_value=1.5):
+            scenes = [{"src": "", "dur": 5.0, "need": True} for _ in range(4)]
+            self.assertEqual(0, webui.article_video_slots(d, scenes))
+
+
+    def test_don_clip_tai_ve_khong_dung(self):
+        """Ba clip 120 giay nam lai trong kho la hon tram MB moi bai, va bang
+        Source day nhung o khong dung duoc."""
+        d = self.bare()
+        for n in ("bai.mp4", "ngoai-dung.mp4", "ngoai-thua.mp4"):
+            (d / n).write_bytes(b"video gia")
+        (d / "_from_article.json").write_text('["bai.mp4"]', "utf-8")
+        n = webui.sweep_unused_clips(d, [{"src": "ngoai-dung.mp4"}])
+        self.assertEqual(1, n)
+        self.assertFalse((d / "ngoai-thua.mp4").exists())
+        self.assertTrue((d / "_unused_source" / "ngoai-thua.mp4").exists())
+        self.assertTrue((d / "bai.mp4").exists(), "dung vao media cua bai")
+        self.assertTrue((d / "ngoai-dung.mp4").exists())
+
+    def test_khong_dung_vao_ban_render(self):
+        d = self.bare()
+        (d / "bai_tiktok_cut_0906.mp4").write_bytes(b"ban render")
+        self.assertEqual(0, webui.sweep_unused_clips(d, []))
+        self.assertTrue((d / "bai_tiktok_cut_0906.mp4").exists())
 
     def test_cuts_scenes_by_the_voice_not_by_file_count(self):
         scenes, info = self.build()
@@ -612,13 +1004,15 @@ class BuildArticleTimelineTest(unittest.TestCase):
         expand.assert_not_called()
 
     def test_search_failure_still_returns_a_timeline(self):
+        d = self.bare()
         with (mock.patch.object(webui, "automation_expand_sources",
                                 side_effect=RuntimeError("mang hong")),
               mock.patch.object(webui, "scene_sources",
                                 side_effect=RuntimeError("mang hong"))):
             with self.assertRaises(RuntimeError):
-                webui.build_article_timeline(self.d, self.plan,
-                                             webui.timeline_load(self.d))
+                webui.build_article_timeline(
+                    d, [{"src": "", "in": 0.0, "dur": 12.0}],
+                    webui.timeline_load(d))
         # scene_sources hong thi da duoc bat ben trong; chi buoc 2 la nem ra.
         with mock.patch.object(webui, "scene_sources",
                                side_effect=RuntimeError("mang hong")):
